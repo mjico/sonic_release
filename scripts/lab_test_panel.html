@@ -1,0 +1,430 @@
+<div class="btab-pane" id="btab-tests">
+  <style>
+    #btab-tests { font-size:12px; color:var(--muted); overflow-wrap:anywhere }
+    #btab-tests [hidden] { display:none!important }
+    #btab-tests .row { margin:6px 0 }
+    #btab-tests strong { color:var(--navy); font-size:14px }
+    #btab-tests .lt-push { margin-left:auto }
+    #btab-tests .lt-box { background:white; border:1px solid var(--border); border-radius:7px; padding:7px 10px; margin:8px 0 }
+    #btab-tests .lt-warn { color:#92400e; background:#fff7e6; border-color:#fed7aa }
+    #btab-tests .lt-error { color:var(--red); white-space:pre-wrap }
+    #btab-tests select, #btab-tests input { max-width:100%; accent-color:var(--teal) }
+    #btab-tests fieldset { padding:0; border:0; margin:0; min-width:0 }
+    #btab-tests summary { cursor:pointer; color:var(--navy); font-weight:600 }
+    #lt-list { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(275px,100%),1fr)); gap:6px; max-height:220px; overflow:auto }
+    #lt-list label { display:flex; align-items:flex-start; gap:6px; border:1px solid var(--border); border-radius:6px; padding:7px; cursor:pointer; background:white; color:var(--navy) }
+    #lt-list label:has(:checked) { border-color:#78c9ba; background:#effbf8 }
+    #lt-list .lt-group { align-self:start; border:1px solid var(--border); background:white; border-radius:6px; padding:7px }
+    #lt-list .lt-group:has(:checked) { border-color:#78c9ba; background:#effbf8 }
+    #lt-list .lt-group > input { float:left; margin:2px 8px 0 0 }
+    #lt-list .lt-group label { margin-top:5px }
+    #lt-list label:has(:disabled) { background:#f8fafc; cursor:not-allowed }
+    #lt-list small.lt-reason { color:#92400e }
+    #lt-coverage .res-table-wrap { max-height:220px; overflow:auto }
+    #lt-coverage th, #lt-coverage td { white-space:nowrap; text-align:left }
+    #lt-coverage td:last-child { white-space:pre-wrap; min-width:180px }
+    #lt-list .lt-group:has(details[open]) { grid-column:1/-1 }
+    #lt-list .lt-children { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr)); gap:6px }
+    #lt-list small { display:block; color:var(--muted); font-size:12px; font-weight:400; margin-top:3px }
+    #lt-progress { flex:1; min-width:100px; height:10px; accent-color:var(--teal) }
+    #lt-results td { white-space:pre-wrap; max-width:380px; vertical-align:top; padding:6px 8px }
+    #lt-results td:nth-child(2) { white-space:nowrap; font-weight:700 }
+    #lt-results [data-status="pass"] { color:var(--teal) }
+    #lt-results [data-status="fail"] { color:var(--red) }
+    #lt-results [data-status="running"] { color:var(--blue) }
+  </style>
+  <div class="row">
+    <strong>自动化测试中心</strong>
+    <select id="lt-mode" aria-label="测试模式">
+      <option value="read">只读检查</option><option value="active">主动探测</option><option value="full">完整回归 · 重建环境</option>
+    </select>
+    <button id="lt-all">全选</button><button id="lt-none">清空选择</button><span id="lt-count"></span>
+    <button id="lt-start" class="teal lt-push" disabled>▶ 开始测试</button>
+    <button id="lt-stop" disabled>停止</button><button id="lt-failed" disabled>重跑失败项</button>
+  </div>
+  <div id="lt-risk" class="lt-box" hidden><label><input type="checkbox" id="lt-confirm"> <span id="lt-warning"></span></label></div>
+  <div class="row"><label><input id="lt-applicable" type="checkbox" checked> 只显示适用用例</label>
+    <span id="lt-availability"></span><span>取消勾选可查看全部用例及不可用原因。</span></div>
+  <div id="lt-list"></div>
+  <details class="lt-box" id="lt-editor">
+    <summary>自定义用例 · 基于当前拓扑，随实验模板保存和恢复</summary>
+    <form id="lt-form">
+      <fieldset id="lt-fields">
+        <div class="row">
+          <select id="lt-edit" aria-label="选择用例"></select>
+          <label>名称 <input id="lt-title" type="text" required maxlength="80" placeholder="例如：上联口状态"></label>
+          <label>类型 <select id="lt-kind">
+            <option value="port">链路状态</option><option value="lacp">LACP 选中数</option><option value="ping">Ping 探测</option>
+            <option value="counter">计数增量</option><option value="balance">双口分担</option>
+          </select></label>
+          <label>节点 <select required id="lt-scope"></select></label>
+          <label>接口 <select required id="lt-iface"></select></label>
+          <label>第二接口 <select required id="lt-peer"></select></label>
+          <label>目标 IPv4 <input required type="text" id="lt-target" placeholder="192.0.2.1"></label>
+        </div>
+        <div class="row">
+          <label>方向 <select id="lt-direction"><option value="tx">TX 发送</option><option value="rx">RX 接收</option></select></label>
+          <label><span id="lt-unit"></span> <input type="number" required min="0" id="lt-value" value="1"></label>
+          <label>时长（秒） <input type="number" required min="1" max="30" id="lt-seconds" value="3"></label>
+          <button class="teal" type="submit" id="lt-save">添加用例</button><button type="button" id="lt-delete">删除</button>
+        </div>
+        Ping 属于主动探测，其余为只读检查。计数和分担只采样现有流量，请提前发流；无流量时分担检查不会通过。
+        <div class="lt-error" role="alert" id="lt-validation"></div>
+      </fieldset>
+    </form>
+  </details>
+  <div class="lt-box lt-warn" id="lt-pending" hidden>环境尚未恢复，请保留备份，暂停修改拓扑。<button id="lt-retry">重试恢复</button></div>
+  <div class="lt-error" role="alert" id="lt-notice"></div>
+  <div class="row">
+    <strong id="lt-phase" role="status">等待刷新</strong><progress id="lt-progress" value="0" max="1"></progress>
+    <span id="lt-summary"></span><button id="lt-refresh">刷新</button>
+    <button disabled id="lt-json">↓ JSON</button><button disabled id="lt-html">↓ HTML</button>
+  </div>
+  <div id="lt-meta"></div><div class="lt-error" id="lt-error"></div>
+  <div id="lt-coverage" hidden>
+    <h3>协议覆盖率与通过率</h3>
+    <p>覆盖率 = 已执行 / 适用，通过率 = 通过 / 已执行。跳过含不适用和取消，未选仅统计适用用例。— 表示无可计算比率。</p>
+    <div class="res-table-wrap">
+      <table class="res-table"><thead><tr><th>协议</th><th>总数</th><th>适用</th><th>已执行</th><th>通过</th><th>失败</th><th>跳过</th><th>未选</th><th>覆盖率</th><th>通过率</th><th>跳过原因</th></tr></thead>
+        <tbody id="lt-protocols"></tbody>
+      </table>
+    </div>
+  </div>
+  <div class="res-table-wrap" style="margin-top:6px;max-height:310px">
+    <table class="res-table"><thead><tr><th>用例</th><th>状态</th><th>预期</th><th>实测 / 原因</th><th>耗时 (秒)</th></tr></thead>
+      <tbody id="lt-results"></tbody>
+    </table>
+  </div>
+  <div class="row">排查失败项：<button id="lt-log">第 9 页签 · 命令日志</button><button id="lt-cap">打开抓包分析台</button>抓包需手动启动。</div>
+</div><!--TEST_JS-->
+  function testTabOpen() { return labTests.open(); }
+  function getTestCases() { return labTests.get(); }
+  function setTestCases(list) { labTests.set(list); }
+  function runProtocolTests(protocol, targetMode = "read") { return labTests.runProtocol(protocol, targetMode); }
+
+  const labTests = (() => {
+    const el = id => document.getElementById("lt-" + id);
+    const val = id => el(id).value;
+    const mode = () => val("mode");
+    const text = v => typeof v === "object" && v !== null ? JSON.stringify(v) : String(v ?? "");
+    const safe = v => escHtml(text(v));
+    const kinds = { port:"链路 (1 开 / 0 断)", lacp:"选中数", ping:"可达 (1 是 / 0 否)", counter:"最少包数", balance:"较少口最低占比 (%)" };
+    const labels = { pending:"待执行", running:"执行中", pass:"通过", fail:"失败", skipped:"跳过", cancelled:"已取消" };
+    const risks = {
+      read:"",
+      active:"我确认允许发送探测报文；若选择倒换，将短暂关闭 srv3 的 eth0，再恢复链路。",
+      full:"我确认仅运行内置脚本：先备份当前实验，再清空环境并重建测试拓扑，结束后清空测试环境并从备份重建原实验。正在运行的进程（含发流、抓包）不会恢复。请先保存重要数据，期间不要修改环境。"
+    };
+    let custom = [], catalog = [], job = {}, pending = false, ready = false, busy = false;
+    let timer, sequence = 0, restored, selected = new Set();
+    const results = () => job.results || [];
+    const failures = () => results().filter(r => r.status === "fail");
+    const selectable = "input[data-case]:enabled";
+    const caseInputs = () => [...el("list").querySelectorAll(selectable)];
+    const ids = () => caseInputs().filter(i => i.checked).map(i => i.value);
+    const caseMode = c => c.kind === "ping" ? "active" : "read";
+
+    function controls() {
+      const locked = busy || job.running || pending || !ready;
+      const count = ids().length;
+      el("count").textContent = `已选 ${count} / ${caseInputs().length}`;
+      for (const group of el("list").querySelectorAll(".lt-group")) {
+        const parent = group.querySelector("input[data-group]");
+        const total = group.querySelectorAll(selectable).length;
+        const unavailable = group.querySelectorAll("[data-case]:disabled").length;
+        const checked = group.querySelectorAll(selectable + ":checked").length;
+        parent.disabled = !total;
+        parent.checked = total > 0 && checked === total;
+        parent.indeterminate = checked > 0 && checked < total;
+        group.querySelector("summary").textContent = `${parent.dataset.group} · 已选 ${checked}/${total}` + (unavailable ? ` · 不可用 ${unavailable}` : "");
+      }
+      el("start").disabled = locked || !count || (mode() !== "read" && !el("confirm").checked);
+      el("stop").disabled = busy || !job.running || job.stopping;
+      el("failed").disabled = locked || !failures().length;
+      el("retry").disabled = busy || job.running || !ready;
+      el("pending").hidden = !pending;
+      el("fields").disabled = busy || job.running || pending || mode() === "full";
+      el("refresh").disabled = busy;
+      el("json").disabled = el("html").disabled = !job.id;
+    }
+    function customReason(c) {
+      const node = topoData.nodes.find(n => n.id === c.scope);
+      if (!node) return `节点不存在：${c.scope}`;
+      if (c.kind === "ping") {
+        const known = topoData.nodes.some(n => n.id !== "host" &&
+          n.ifaces?.some(p => p.ips?.some(ip => ip.split("/")[0] === c.target)));
+        return known ? "" : "目标 IPv4 不在当前实验中";
+      }
+      const ports = c.kind === "balance" ? [c.iface, c.peer] : [c.iface];
+      const missing = ports.filter(p => !p || !node.ifaces?.some(i => i.ifname === p));
+      return missing.length ? `接口不存在：${missing.join("、")}` : "";
+    }
+    function cases() {
+      const warning = risks[mode()];
+      el("warning").textContent = warning;
+      el("risk").hidden = !warning;
+      el("risk").classList.toggle("lt-warn", !!warning);
+      el("confirm").checked = false;
+      el("editor").hidden = mode() === "full";
+      const items = catalog.filter(c => c.mode === mode());
+      for (const c of custom.filter(c => caseMode(c) === mode())) {
+        const location = [c.scope, c.iface, c.peer, c.target].filter(Boolean).join(" / ");
+        const sample = ["counter","balance"].includes(c.kind) ? ` · ${c.direction} ${c.seconds}s` : "";
+        items.push({ id:c.id, protocol:"自定义", title:c.title, reason:customReason(c), expected:`${location} · ${kinds[c.kind]} ${c.value}${sample}` });
+      }
+      const card = c => `<label><input type="checkbox" data-case value="${safe(c.id)}" ${c.reason ? "disabled" : selected.has(c.id) ? "checked" : ""}>
+        <span>${safe(c.title)}<small>${safe(c.expected)}</small>${c.risk ? `<small>${safe(c.risk)}</small>` : ""}
+        ${c.reason ? `<small class="lt-reason">不可用：${safe(c.reason)}</small>` : ""}</span></label>`;
+      const groups = new Map();
+      let unavailable = 0;
+      for (const item of items) {
+        if (item.reason) {
+          unavailable++;
+          selected.delete(item.id);
+          if (el("applicable").checked) continue;
+        }
+        const key = item.protocol || "其他";
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(item);
+      }
+      el("availability").textContent = `适用 ${items.length - unavailable} · 不可用 ${unavailable}`;
+      const expanded = new Set([...el("list").querySelectorAll("details[open]")].map(d => d.dataset.key));
+      el("list").innerHTML = [...groups].map(([protocol, children]) => {
+        const key = `${mode()}:${protocol}`;
+        return `<div class="lt-group"><input type="checkbox" data-group="${safe(protocol)}" aria-label="全选或取消 ${safe(protocol)} 用例">
+          <details data-key="${safe(key)}" ${expanded.has(key) ? "open" : ""}><summary>${safe(protocol)}</summary>
+          <div class="lt-children">${children.map(card).join("")}</div></details></div>`;
+      }).join("") || (unavailable ? "此模式暂无适用用例" : "此模式暂无用例");
+      controls();
+    }
+    function selection() {
+      for (const i of caseInputs()) {
+        if (i.checked) selected.add(i.value); else selected.delete(i.value);
+      }
+      el("confirm").checked = false;
+      controls();
+    }
+    el("list").onchange = ({target}) => {
+      if (target.matches("[data-group]")) {
+        target.closest(".lt-group").querySelectorAll(selectable).forEach(i => i.checked = target.checked);
+      }
+      selection();
+    };
+    el("mode").onchange = cases;
+    el("applicable").onchange = cases;
+    el("confirm").onchange = controls;
+    for (const key of ["all","none"]) el(key).onclick = () => {
+      caseInputs().forEach(i => i.checked = key === "all");
+      selection();
+    };
+
+    function options(id, pairs, current, hint) {
+      const select = el(id);
+      select.replaceChildren(new Option(hint, ""));
+      for (const [value, name] of pairs) select.add(new Option(name, value));
+      select.value = current || "";
+      if (select.selectedIndex < 0) select.selectedIndex = 0;
+    }
+    function interfaces(c = {}) {
+      const node = topoData.nodes.find(n => n.id === val("scope"));
+      const pairs = (node?.ifaces || []).map(i => [i.ifname, i.ifname]);
+      for (const key of ["iface","peer"]) options(key, pairs, c[key], "选择接口");
+    }
+    function nodes(c) {
+      options("scope", topoData.nodes.filter(n => /^(docker|netns):/.test(n.id)).map(n => [n.id, nodeOptLabel(n)]), c.scope, "选择节点");
+      interfaces(c);
+    }
+    function fields() {
+      const k = val("kind");
+      el("iface").disabled = el("iface").parentElement.hidden = k === "ping";
+      for (const [id, show] of Object.entries({peer:k === "balance", target:k === "ping", direction:["balance","counter"].includes(k)})) {
+        el(id).disabled = el(id).parentElement.hidden = !show;
+      }
+      el("unit").textContent = kinds[k];
+      el("value").max = ["port","ping"].includes(k) ? "1" : k === "balance" ? "50" : String(Number.MAX_SAFE_INTEGER);
+      el("validation").textContent = "";
+    }
+    function edit(id) {
+      const c = custom.find(x => x.id === id) || {title:"",kind:"port",target:"",direction:"tx",value:1,seconds:3};
+      options("edit", custom.map(x => [x.id, x.title]), c.id, "＋ 新建用例");
+      for (const key of ["title","kind","target","direction","value","seconds"]) el(key).value = c[key] ?? "";
+      nodes(c);
+      fields();
+      el("delete").disabled = !c.id;
+      el("save").textContent = c.id ? "保存修改" : "添加用例";
+    }
+    el("edit").onchange = () => edit(val("edit"));
+    el("scope").onchange = () => interfaces();
+    el("kind").onchange = fields;
+    el("editor").ontoggle = () => {
+      if (el("editor").open) nodes({scope:val("scope"), iface:val("iface"), peer:val("peer")});
+    };
+    el("delete").onclick = () => {
+      const id = val("edit");
+      if (!id || !confirm("删除当前自定义用例？")) return;
+      custom = custom.filter(c => c.id !== id);
+      selected.delete(id);
+      edit(); cases();
+    };
+    el("form").onsubmit = e => {
+      e.preventDefault();
+      const kind = val("kind"), title = val("title").trim(), scope = val("scope"), iface = kind === "ping" ? "" : val("iface");
+      const peer = kind === "balance" ? val("peer") : "";
+      const target = kind === "ping" ? val("target").trim() : "";
+      const invalid = msg => el("validation").textContent = msg;
+      if (!title) return invalid("请填写用例名称。");
+      if (kind === "balance" && peer === iface) return invalid("分担检查需要两个不同的接口。");
+      if (kind === "ping" && (target.split(".").length !== 4 || target.split(".").some(s => !/^(0|[1-9]\d{0,2})$/.test(s) || +s > 255))) return invalid("请输入有效的 IPv4 地址。");
+      const ports = topoData.nodes.find(n => n.id === scope)?.ifaces || [];
+      if (![iface,peer].filter(Boolean).every(p => ports.some(i => i.ifname === p))) return invalid("拓扑已变化，请重新选择节点和接口。");
+      const id = val("edit") || "user-" + Array.from(crypto.getRandomValues(new Uint32Array(3)), n => n.toString(36)).join("-");
+      const c = {id,title,kind,scope,iface,peer,target,value:+val("value"),seconds:+val("seconds"),direction:val("direction")};
+      if (val("edit")) custom = custom.map(x => x.id === id ? c : x); else custom.push(c);
+      selected.add(id);
+      el("mode").value = caseMode(c);
+      edit(); cases();
+    };
+
+    function renderCoverage(rows = []) {
+      const rate = value => value == null ? "—" : `${value}%`;
+      el("coverage").hidden = !rows.length;
+      el("protocols").innerHTML = rows.map(r => {
+        const cells = [r.protocol, r.total, r.applicable, r.executed, r.passed, r.failed, r.skipped,
+          r.unselected, rate(r.coverage), rate(r.pass_rate), (r.reasons || []).join("\n") || "—"];
+        return `<tr>${cells.map(v => `<td>${safe(v)}</td>`).join("")}</tr>`;
+      }).join("");
+    }
+    function report() {
+      const rows = results();
+      const done = rows.filter(r => !["pending","running"].includes(r.status)).length;
+      el("phase").textContent = job.stopping ? "正在停止" : job.phase || (job.running ? "执行中" : job.id ? "已结束" : "就绪");
+      el("progress").max = rows.length || 1;
+      if (job.running && !rows.length) el("progress").removeAttribute("value"); else el("progress").value = done;
+      el("summary").textContent = `${done}/${rows.length} · 通过 ${rows.filter(r => r.status === "pass").length} · 失败 ${failures().length}`;
+      el("meta").textContent = [["任务",job.id],["模式",job.mode],["开始",job.started],["备份",job.backup],["恢复",job.recovery],["版本",job.versions]]
+        .filter(([,v]) => v != null && v !== "").map(([k,v]) => `${k}：${text(v)}`).join(" · ");
+      el("error").textContent = text(job.error);
+      renderCoverage(job.coverage);
+      el("results").innerHTML = rows.map(r => `<tr><td>${safe(r.title || r.id)}</td><td data-status="${safe(r.status)}">${safe(labels[r.status] || r.status)}</td>
+        <td>${safe(r.expected)}</td><td>${safe(r.detail)}</td><td>${safe(r.seconds ?? "—")}</td></tr>`).join("") || '<tr><td colspan="5">暂无测试结果</td></tr>';
+      controls();
+    }
+    async function request(action = "status", payload, assess = false) {
+      if (busy) return;
+      clearTimeout(timer);
+      const token = ++sequence;
+      busy = action !== "status" || assess;
+      controls();
+      try {
+        const url = "/api/tests/" + action + (assess ? "?assess=1" : "");
+        const data = action !== "status" ? await postJson(url, payload) : await (await fetch(url, {cache:"no-store"})).json();
+        if (token !== sequence) return;
+        if (!data.ok) throw new Error(data.error || "状态获取失败");
+        ready = true;
+        if (action !== "status") el("confirm").checked = false;
+        el("notice").textContent = "";
+        const previous = job;
+        job = data.job || {};
+        pending = !!data.pending;
+        // 普通轮询和操作响应不含适用性评估，保留上次评估的目录。
+        if (assess && Array.isArray(data.catalog)) {
+          catalog = data.catalog;
+          cases();
+        }
+        report();
+        if (job.id && previous.id === job.id && previous.running && !job.running && !pending && job.ui_state && restored !== job.id) {
+          busy = true;
+          controls();
+          await refreshEnvironment();
+          await fetchTopology();
+          applyRestoredUiState(job.ui_state);
+          restored = job.id;
+        }
+      } catch (err) {
+        if (token !== sequence) return;
+        ready = false;
+        el("notice").textContent = `${err.message} · 请刷新核对任务状态`;
+      } finally {
+        if (token === sequence) {
+          busy = false;
+          controls();
+          if (job.running || (!ready && action !== "status")) timer = setTimeout(() => request(), ready ? 1000 : 3000);
+        }
+      }
+    }
+    function start() {
+      if (el("start").disabled) return;
+      return request("start", {mode:mode(), ids:ids(), custom:getTestCases(), confirmed:el("confirm").checked, ui_state:captureCurrentUiState()});
+    }
+    el("start").onclick = start;
+    el("stop").onclick = () => request("stop", {confirmed:true});
+    el("retry").onclick = () => {
+      if (confirm("从备份重建原实验将覆盖当前环境，运行中的进程不会恢复。确认重试？")) {
+        restored = undefined;
+        request("retry", {confirmed:true});
+      }
+    };
+    el("failed").onclick = () => {
+      const failed = failures();
+      el("mode").value = job.mode;
+      selected = new Set(failed.map(r => r.id));
+      cases();
+      if (ids().length !== failed.length) return alert("部分失败用例不存在或已不适用，请检查选择后手动运行。");
+      if (!confirm(`按当前用例配置重跑 ${failed.length} 个失败项？\n${risks[mode()]}`)) return;
+      el("confirm").checked = mode() !== "read";
+      controls(); return start();
+    };
+    el("refresh").onclick = () => testTabOpen();
+    el("log").onclick = () => activateBuilderTab("cmdlog");
+    el("cap").onclick = () => {
+      capDrawer.classList.add("open");
+      capDrawer.scrollIntoView({behavior:"smooth",block:"nearest"});
+    };
+    for (const format of ["json","html"]) el(format).onclick = () => {
+      const {id,mode,started,phase,running,results,coverage,recovery,backup,error,versions} = job;
+      const json = JSON.stringify({id,mode,started,phase,running,results,coverage,recovery,backup,error,versions}, null, 2);
+      const html = format === "html";
+      const body = html ? `<!doctype html><html lang="zh"><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+        <title>自动化测试报告</title><style>body{font:14px sans-serif;margin:3%}table{border-collapse:collapse;width:100%}td,th{padding:8px;border:1px solid #ccc;text-align:left}td,pre{white-space:pre-wrap;overflow-wrap:anywhere}</style>
+        <h1>自动化测试报告</h1><p>${safe(el("summary").textContent)}</p>
+        ${el("coverage").hidden ? "" : el("coverage").innerHTML}
+        ${el("results").closest("table").outerHTML}<h2>任务详情</h2><pre>${safe(json)}</pre></html>` : json;
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([body], {type:(html ? "text/html" : "application/json") + ";charset=utf-8"}));
+      a.download = `lab-tests-${Date.now()}.${format}`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+    };
+    return {
+      open() {
+        if (!el("edit").options.length) edit();
+        else nodes({scope:val("scope"),iface:val("iface"),peer:val("peer")});
+        cases();
+        return request("status", undefined, true);
+      },
+      async runProtocol(protocol, targetMode = "read") {
+        if (!el("edit").options.length) edit();
+        el("mode").value = targetMode;
+        await request("status", undefined, true);
+        const eligible = catalog.filter(c => c.mode === targetMode && c.protocol === protocol && !c.reason).map(c => c.id);
+        if (!eligible.length) {
+          el("applicable").checked = false;
+          cases();
+          const sample = catalog.find(c => c.mode === targetMode && c.protocol === protocol && c.reason);
+          el("notice").textContent = sample ? `${protocol} 当前不可运行：${sample.reason}` : `当前无可用的 ${protocol} 用例`;
+          return false;
+        }
+        el("applicable").checked = true;
+        selected = new Set(eligible);
+        cases();
+        if (targetMode === "read") await start();
+        return true;
+      },
+      get: () => custom.map(c => ({...c})),
+      set(list) {
+        custom = (Array.isArray(list) ? list : []).filter(c => typeof c?.id === "string" && c.id.startsWith("user-") && Object.hasOwn(kinds,c.kind)).map(c => ({...c}));
+        selected.clear();
+        edit(); cases();
+      }
+    };
+  })();

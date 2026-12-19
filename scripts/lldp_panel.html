@@ -1,0 +1,147 @@
+<div class="btab-pane" id="btab-lldp">
+  <style>
+    #btab-lldp .ll-row {display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:10px 0}
+    #btab-lldp .ll-scroll {overflow:auto;margin:10px 0}
+    #btab-lldp table {width:100%;font-size:13px;border-collapse:collapse}
+    #btab-lldp td,#btab-lldp th {padding:8px;text-align:left;border-bottom:1px solid #dae4ee;white-space:nowrap}
+    #btab-lldp th {background:#edf4fb;color:#224061}
+    #btab-lldp small {color:#526881}
+    #btab-lldp input[type=number] {width:72px}
+    #btab-lldp pre {white-space:pre-wrap;overflow-wrap:anywhere}
+    #btab-lldp .ll-value {max-width:340px;white-space:normal;overflow-wrap:anywhere}
+  </style>
+  <div class="ll-row">
+    <strong>LLDP · SONiC 原生服务</strong>
+    <button id="llDeploy">加载双 VS 四链路模板…</button>
+    <button id="llRefresh">刷新</button>
+    <label><input id="llPoll" type="checkbox" checked> 每 5 秒刷新</label>
+    <span id="llInfo" role="status"></span>
+  </div>
+  <small>lldp1 ↔ lldp2：0 ↔ 0 双向，4 → 8、8 ← 4 单向，12 ↔ 12 左侧禁用。切换模式后旧邻居可能保留到 TTL 到期。定时器和模式通过 lldpcli 设置，端口描述写入 PORT 表。加载模板只会在新建实例的原生 lldpd 运行但套接字丢失时重启该进程。</small>
+  <div id="llNodes"></div>
+  <div class="ll-row"><strong>TLV 对照</strong><select id="llLink"></select><button id="llCapture">抓取该链路 LLDP</button></div>
+  <small>本端为 lldpcli 通告参数；线上值来自当前抓包中匹配机箱及端口 ID 的最后一帧；对端为邻居缓存。邻居 Age 不是剩余 TTL。</small>
+  <div class="ll-scroll" id="llCompare"></div>
+</div>
+<!--LLDP_JS-->
+const llPanel = (() => {
+  const el = id => document.getElementById(id);
+  const e = value => escHtml(value ?? "—");
+  const modes = {"rx-and-tx":"双向", "tx-only":"只发", "rx-only":"只收", disabled:"禁用"};
+  let nodes = {}, busy = false, dirty = false, saving = false;
+  const info = (text, error=false) => {
+    el("llInfo").textContent = text;
+    el("llInfo").style.color = error ? "#ad342d" : "#16645d";
+  };
+  function card(n) {
+    const service = `<details><summary>原生服务状态</summary><pre>${e(n.services)}</pre></details>`;
+    if (!n.ready) return `<h4>${e(n.name)}</h4><pre style="color:#ad342d">${e(n.error)}</pre>${service}`;
+    const rows = Object.entries(n.interfaces).map(([port, r]) => {
+      const s = r.stats;
+      const neighbors = r.neighbors.map(v => `${e(v.system)} / ${e(v.port)} · ${e(v.ttl)}s<br><small>${e(v.chassis)} · ${e(v.age)}</small>`).join("<br>");
+      return `<tr data-port="${e(port)}"><td>${e(port)} · ${e(r.eth)}<br><small>${e(r.local.port)}</small></td>
+        <td><select aria-label="${e(port)} 模式">${Object.entries(modes).map(([k,v])=>`<option value="${k}" ${r.mode===k?"selected":""}>${v}</option>`).join("")}</select></td>
+        <td><input aria-label="${e(port)} 描述" value="${e(r.local.description || "")}" size="15"></td>
+        <td>${neighbors || "—"}</td><td>${e(r.check)}<br><small>${e(r.expected)}</small></td>
+        <td>${e(s.tx)} / ${e(s.rx)} / ${e(s.ageout_cnt)}<br><small>丢弃 ${e(s.rx_discarded_cnt)} · 未识别 ${e(s.rx_unrecognized_cnt)}</small></td></tr>`;
+    }).join("");
+    return `<form data-name="${e(n.name)}"><div class="ll-row"><strong>${e(n.name)}</strong>
+      <label>间隔 (s) <input required type="number" min="1" max="3600" name="interval" value="${n.interval}"></label>
+      <label>保持倍数 <input required type="number" min="2" max="10" name="hold" value="${n.hold}"></label>
+      <button class="teal">应用到 ${e(n.name)}</button>${service}</div>
+      ${n.missing.length ? `<small>未识别：${e(n.missing.join(", "))}</small>` : ""}
+      <div class="ll-scroll"><table><thead><tr><th>接口 / Port ID</th><th>模式</th><th>端口描述</th><th>邻居 / TTL / Age</th><th>模板校验</th><th>TX / RX / 老化</th></tr></thead>
+      <tbody>${rows}</tbody></table></div></form>`;
+  }
+  function compare() {
+    const [name, port] = el("llLink").value.split("/");
+    const r = nodes[name]?.interfaces[port];
+    el("llCapture").disabled = !r;
+    if (!r) { el("llCompare").textContent = "暂无可用接口"; return; }
+    const [other, remote] = (r.expected || "").split("/");
+    const peer = nodes[other]?.interfaces[remote]?.neighbors.find(v=>v.chassis===r.local.chassis && v.port===r.local.port);
+    let wire = [], stamp = "未观测";
+    if (capState.scope === "docker:"+name && capState.ifname === r.eth) {
+      for (let i=capState.packets.length-1; i>=0; i--) {
+        const pkt = capState.packets[i], t = pkt.layers?.find(l=>l.tlvs)?.tlvs;
+        if (t && t.find(v=>v.type===1)?.value===r.local.chassis && t.find(v=>v.type===2)?.value===r.local.port) {
+          wire=t; stamp=pkt.ts_abs; break;
+        }
+      }
+    }
+    const keys = ["","chassis","port","ttl","description","system","system_description","capabilities","management"];
+    const labels = ["End","Chassis ID","Port ID","TTL","Port Description","System Name","System Description","Capabilities","Management Address"];
+    const rows = [1,2,3,4,5,6,7,8,...new Set(wire.filter(t=>t.type>8).map(t=>t.type)),0].map(k =>
+      `<tr><td>${k} · ${labels[k] || (k===127?"组织扩展":"未知")}</td><td class="ll-value">${e(r.local[keys[k]])}</td>
+      <td class="ll-value">${wire.filter(t=>t.type===k).map(t=>e(t.value)).join("<br>") || "—"}</td><td class="ll-value">${e(peer?.[keys[k]])}</td></tr>`);
+    el("llCompare").innerHTML = `<table><thead><tr><th>TLV</th><th>本端通告参数</th><th>线上帧 · ${e(stamp)}</th><th>对端缓存 · ${e(r.expected)}</th></tr></thead><tbody>${rows.join("")}</tbody></table>`;
+  }
+  async function refresh() {
+    if (busy || dirty || saving) return;
+    busy = true;
+    try {
+      const res = await postJson("/api/lldp/status", {});
+      if (dirty || saving) return;
+      nodes = res.nodes;
+      const prev = el("llLink").value;
+      el("llNodes").innerHTML = Object.values(nodes).map(card).join("") || "<p>请先加载模板或启动工作台 SONiC 节点。</p>";
+      const options = Object.values(nodes).filter(n=>n.ready).flatMap(n=>Object.keys(n.interfaces).map(p=>`${n.name}/${p}`));
+      el("llLink").replaceChildren(...options.map(p=>new Option(p,p)));
+      if (options.includes(prev)) el("llLink").value = prev;
+      compare();
+      info("更新于 "+new Date().toLocaleTimeString());
+    } catch(err) { info(err.message,true); }
+    finally { busy=false; }
+  }
+  el("llNodes").oninput = ev => {
+    dirty = true;
+    ev.target.form.dataset.changed = "yes";
+    info("编辑中，刷新将放弃未应用的修改");
+  };
+  el("llNodes").onsubmit = async ev => {
+    ev.preventDefault();
+    if (saving) return;
+    const f=ev.target, name=f.dataset.name, ports={}, descriptions={};
+    for (const row of f.querySelectorAll("tr[data-port]")) {
+      const p=row.dataset.port, d=row.querySelector("input").value;
+      ports[p]=row.querySelector("select").value;
+      if (d!==(nodes[name].interfaces[p].local.description || "")) descriptions[p]=d;
+    }
+    saving=true;
+    f.inert=true;
+    try {
+      const res = await postJson("/api/topo/lldp", {name,ports,descriptions,interval:+f.elements.interval.value,hold:+f.elements.hold.value});
+      showCmdEcho("LLDP · "+name,res.cmds);
+      delete f.dataset.changed;
+      dirty=!!el("llNodes").querySelector("form[data-changed]");
+      info("已应用到 "+name);
+    } catch(err) { info(err.message,true); }
+    finally { f.inert=false; saving=false; }
+    if (!dirty) await refresh();
+  };
+  el("llRefresh").onclick=()=>{dirty=false;refresh();};
+  el("llLink").onchange=compare;
+  el("llDeploy").onclick=()=>{
+    if (deployBtn.disabled) return;
+    tplSelect.value="lldp_vs";
+    syncTemplateActions();
+    deployBtn.click();
+  };
+  el("llCapture").onclick=async()=>{
+    if (capState.running) return info("请先停止当前抓包",true);
+    const [n,p]=el("llLink").value.split("/"), eth=nodes[n].interfaces[p].eth;
+    await refreshEnvironment();
+    capScopeSel.value="docker:"+n;
+    populateCapIfaceDropdown();
+    capIfaceSel.value=eth;
+    if (!capScopeSel.value || !capIfaceSel.value) return info("接口已变化，请刷新",true);
+    el("capBpfInput").value="ether proto 0x88cc";
+    capDrawer.classList.add("open");
+    await startPacketCapture();
+  };
+  setInterval(()=>{
+    if (!document.hidden && el("btab-lldp").offsetWidth && el("llPoll").checked &&
+        !el("llNodes").contains(document.activeElement) && !el("llNodes").querySelector("details[open]")) refresh();
+  },5000);
+  return {refresh};
+})();

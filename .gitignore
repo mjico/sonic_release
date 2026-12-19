@@ -1,0 +1,16 @@
+lab.env
+logs/
+dist/
+__pycache__/
+*.py[cod]
+*.pcap*
+src/
+ref-src/
+patches/
+templates/topologies/*
+!templates/topologies/lag-route_1127_092750.json
+!templates/topologies/lag-route_1127_092750.sh
+!templates/topologies/preset-lldp-vs.json
+!templates/topologies/preset-lldp-vs.sh
+!templates/topologies/preset-vxlan-vni100.json
+!templates/topologies/preset-vxlan-vni100.sh

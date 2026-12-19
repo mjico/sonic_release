@@ -1,0 +1,667 @@
+<div class="btab-pane" id="btab-build">
+  <style>
+    #btab-build { font-size:12.5px; color:var(--navy); overflow-wrap:anywhere }
+    #btab-build [hidden] { display:none!important }
+    #btab-build .ab-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:6px 0 }
+    #btab-build .ab-push { margin-left:auto }
+    #btab-build .ab-box { background:#fff; border:1px solid var(--border); border-radius:7px; padding:8px 11px; margin:8px 0 }
+    #btab-build .ab-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr)); gap:8px; margin:6px 0 }
+    #btab-build .ab-kv { background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; padding:7px 9px; line-height:1.65 }
+    #btab-build .ab-muted { color:var(--muted); font-size:12px }
+    #btab-build .ab-badge { display:inline-block; padding:1px 7px; border-radius:999px; font-size:11.5px; font-weight:600 }
+    #btab-build .ab-ok { background:#dcfce7; color:#166534 }
+    #btab-build .ab-warn { background:#fef3c7; color:#92400e }
+    #btab-build .ab-err { background:#fee2e2; color:#b91c1c }
+    #btab-build .ab-info { background:#dbeafe; color:#1e40af }
+    #btab-build .ab-neutral { background:#e2e8f0; color:#334155 }
+    #btab-build pre.ab-code { background:#0f172a; color:#e2e8f0; padding:9px 11px; border-radius:6px; max-height:250px; overflow:auto; font:12px/1.5 Consolas,monospace; white-space:pre-wrap; margin:6px 0 }
+    #btab-build .ab-cmd-line { display:flex; align-items:center; gap:6px; background:#f1f5f9; border:1px solid #cbd5e1; border-radius:5px; padding:4px 8px; margin:4px 0; font:11.5px/1.4 Consolas,monospace }
+    #btab-build .ab-cmd-line span.ab-cmd-txt { flex:1; color:#0f172a; word-break:break-all }
+    #btab-build .ab-err-panel { background:#fef2f2; border:1px solid #fca5a5; border-radius:6px; padding:7px 10px; margin:6px 0; color:#991b1b }
+    #btab-build table { width:100%; border-collapse:collapse; font-size:12px }
+    #btab-build th, #btab-build td { padding:6px 8px; border-bottom:1px solid #e2e8f0; text-align:left; vertical-align:middle }
+    #btab-build th { background:#edf4fb; color:#224061; white-space:nowrap }
+    #btab-build code { font-family:Consolas,monospace; background:#eff6ff; color:#1e40af; padding:1px 5px; border-radius:4px }
+  </style>
+
+  <div class="ab-row">
+    <strong style="font-size:14px">SONiC 编译与版本管理</strong>
+    <label>组件
+      <select id="ab-app" aria-label="选择编译组件"></select>
+    </label>
+    <span class="ab-badge ab-ok">模式一：4 核心组件独立编译与热更</span>
+    <span class="ab-badge ab-info">模式二：SONiC VS 自研镜像打包与预检</span>
+    <button id="ab-refresh" class="ab-push">刷新状态</button>
+    <span id="ab-notice" role="status" class="ab-muted"></span>
+  </div>
+
+  <div class="ab-box">
+    <div id="ab-app-desc" class="ab-muted" style="margin-bottom:4px"></div>
+    <div class="ab-grid">
+      <div class="ab-kv" id="ab-src-card">正在读取源码状态…</div>
+      <div class="ab-kv" id="ab-art-card">正在读取编译产物…</div>
+    </div>
+    <div class="ab-row">
+      <button id="ab-diff-btn" type="button">查看工作区代码差异</button>
+      <input id="ab-patch-input" type="text" maxlength="64" placeholder="补丁名，如 debug-log" style="width:165px;font-family:Consolas,monospace">
+      <button id="ab-save-patch" type="button">保存修改为补丁</button>
+      <span class="ab-push"></span>
+      <label title="向 make 传入 V=1，完整打印每一条 gcc/g++ 编译与链接参数，便于核对宏和头文件"><input type="checkbox" id="ab-opt-verbose"> 详细编译输出 (V=1)</label>
+      <button id="ab-build-fast" type="button" class="teal">⚡ 增量编译 (--fast)</button>
+      <button id="ab-build-full" type="button" class="primary">全量编译</button>
+      <button id="ab-build-clean" type="button">清理缓存</button>
+    </div>
+    <div id="ab-diff-wrap" hidden>
+      <div class="ab-row">
+        <strong id="ab-diff-title">代码差异预览</strong>
+        <button id="ab-diff-close" type="button" class="ab-push">收起</button>
+      </div>
+      <pre class="ab-code" id="ab-diff-view"></pre>
+    </div>
+    <div id="ab-patches-wrap" style="margin-top:6px"></div>
+
+    <details id="ab-cmd-guide-wrap" open style="margin-top:8px">
+      <summary style="cursor:pointer;font-weight:600;color:var(--navy)">💻 终端复现命令与编译错误单步排错速查（点击右侧一键复制）</summary>
+      <div id="ab-cmd-guide" style="margin-top:6px"></div>
+    </details>
+  </div>
+
+  <div class="ab-box">
+    <div class="ab-row">
+      <strong>容器在线部署与版本回退</strong>
+      <label><input type="checkbox" id="ab-opt-backup" checked> 部署前备份</label>
+      <label><input type="checkbox" id="ab-opt-verify" checked> 部署后验证协议收敛</label>
+      <label><input type="checkbox" id="ab-opt-rollback" checked> 验证失败自动回退</label>
+      <span id="ab-deploy-hint" class="ab-muted ab-push">多节点按顺序逐台升级并校验进程与协议面</span>
+    </div>
+    <div style="overflow:auto;max-height:240px">
+      <table>
+        <thead>
+          <tr>
+            <th style="width:36px"><input type="checkbox" id="ab-sel-all" title="全选可部署节点"></th>
+            <th>节点</th>
+            <th id="ab-th-ver">容器内版本</th>
+            <th>版本来源</th>
+            <th>同步状态</th>
+            <th>守护进程</th>
+            <th id="ab-th-sess">协议状态</th>
+            <th>可回退备份</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody id="ab-targets"></tbody>
+      </table>
+    </div>
+    <div class="ab-row" style="margin-top:8px">
+      <button id="ab-deploy-sel" type="button" class="teal" disabled>▶ 部署选中节点</button>
+      <button id="ab-rollback-sel" type="button" disabled>↺ 回退选中节点</button>
+      <span class="ab-push"></span>
+      <button id="ab-run-mlag-read" type="button" class="primary">▶ 执行 M-LAG 只读自动测试</button>
+      <button id="ab-open-mlag-full" type="button">打开 M-LAG 故障回归…</button>
+    </div>
+  </div>
+
+  <div class="ab-box" id="ab-img-box">
+    <div class="ab-row">
+      <strong>🐳 SONiC VS 镜像构建与版本标签管理（区分镜像内置 vs 开发热更注入）</strong>
+      <span id="ab-sdk-badge" class="ab-badge ab-neutral">SDK 检查中</span>
+      <span class="ab-push"></span>
+      <button id="ab-img-preflight" type="button">🔍 上游 sonic-buildimage 全量环境预检</button>
+    </div>
+    <div class="ab-row">
+      <label>镜像标签 <code>docker-sonic-vs:</code>
+        <input id="ab-img-tag" type="text" maxlength="48" placeholder="wb-custom" style="width:140px;font-family:Consolas,monospace">
+      </label>
+      <span>固化已就绪组件：</span>
+      <span id="ab-img-apps" class="ab-row" style="margin:0"></span>
+      <button id="ab-img-derive" type="button" class="teal">🐳 打包自研镜像</button>
+    </div>
+    <div id="ab-img-table-wrap" style="overflow:auto;max-height:190px;margin-top:6px"></div>
+  </div>
+
+  <div class="ab-box">
+    <div class="ab-row">
+      <strong>编译与部署实时日志（含实际执行命令回显）</strong>
+      <span id="ab-job-state" class="ab-badge ab-neutral">空闲</span>
+      <span id="ab-job-meta" class="ab-muted"></span>
+    </div>
+    <div id="ab-err-box" class="ab-err-panel" hidden></div>
+    <pre class="ab-code" id="ab-job-log">等待编译、部署或镜像打包任务…</pre>
+    <details id="ab-hist-wrap">
+      <summary style="cursor:pointer;font-weight:600;color:var(--navy)">最近编译、镜像与部署记录</summary>
+      <div id="ab-history" style="margin-top:6px;overflow:auto;max-height:160px"></div>
+    </details>
+  </div>
+</div>
+<!--BUILD_JS-->
+  function buildTabOpen() { return appBuildPanel.open(); }
+
+  const appBuildPanel = (() => {
+    const el = id => document.getElementById("ab-" + id);
+    const e = v => escHtml(String(v ?? ""));
+    let state = null, busy = false, pollTimer = null, selectedNodes = new Set(), wasRunning = false, lastEchoCmd = "";
+
+    function setNotice(msg, isErr = false) {
+      el("notice").textContent = msg || "";
+      el("notice").style.color = isErr ? "var(--red)" : "var(--muted)";
+    }
+
+    async function copyText(txt, btn) {
+      try {
+        await navigator.clipboard.writeText(txt);
+      } catch {
+        const ta = document.createElement("textarea");
+        ta.value = txt; document.body.appendChild(ta); ta.select();
+        document.execCommand("copy"); document.body.removeChild(ta);
+      }
+      if (btn) {
+        const old = btn.textContent;
+        btn.textContent = "已复制 ✓";
+        setTimeout(() => { btn.textContent = old; }, 1200);
+      }
+    }
+
+    function targetInputs() {
+      return [...el("targets").querySelectorAll("input[data-node]:enabled")];
+    }
+
+    function checkedNodes() {
+      return targetInputs().filter(i => i.checked).map(i => i.value);
+    }
+
+    function activeProtocol() {
+      const p = state?.app?.protocol || "M-LAG";
+      return p === "SWSS" ? "VLAN" : p;
+    }
+
+    function updateButtons() {
+      const running = Boolean(state?.job?.running);
+      const locked = busy || running;
+      const ready = Boolean(state?.artifacts?.ready);
+      for (const id of ["app", "refresh", "diff-btn", "save-patch", "build-fast", "build-full", "build-clean", "img-preflight", "img-derive"]) {
+        if (el(id)) el(id).disabled = locked;
+      }
+      if (!state?.source?.dirty_count) el("save-patch").disabled = true;
+      if (!(state?.images?.ready_apps?.length)) el("img-derive").disabled = true;
+
+      const inputs = targetInputs();
+      const chosen = checkedNodes();
+      el("sel-all").disabled = locked || !inputs.length;
+      el("sel-all").checked = inputs.length > 0 && chosen.length === inputs.length;
+      el("sel-all").indeterminate = chosen.length > 0 && chosen.length < inputs.length;
+
+      el("deploy-sel").disabled = locked || !ready || !chosen.length;
+      const canRb = chosen.length > 0 && chosen.every(n => state?.targets?.find(t => t.name === n)?.backup?.available);
+      el("rollback-sel").disabled = locked || !canRb;
+
+      el("targets").querySelectorAll("button[data-act]").forEach(btn => {
+        if (locked) { btn.disabled = true; return; }
+        const t = state?.targets?.find(x => x.name === btn.dataset.node);
+        btn.disabled = btn.dataset.act === "deploy" ? (!ready || !t?.eligible) : (!t?.eligible || !t?.backup?.available);
+      });
+    }
+
+    function renderSourceAndArtifacts() {
+      const app = state.app || {};
+      const src = state.source || {};
+      const art = state.artifacts || {};
+      el("app-desc").textContent = app.description || "";
+      el("th-ver").textContent = `容器内版本 (${art.primary_bin || app.id || "bin"})`;
+      el("th-sess").textContent = app.protocol === "M-LAG" ? "M-LAG 会话" : `${app.protocol || "协议"} 状态`;
+
+      const proto = activeProtocol();
+      el("run-mlag-read").textContent = `▶ 执行 ${proto} 只读自动测试`;
+      el("open-mlag-full").textContent = `打开 ${proto} 完整测试…`;
+
+      const dirtyBadge = src.dirty_count
+        ? `<span class="ab-badge ab-warn">${src.dirty_count} 个文件已修改</span>`
+        : `<span class="ab-badge ab-ok">工作区干净 (0 修改)</span>`;
+      const dirtyList = (src.dirty_files || []).slice(0, 6).map(f => `<code>${e(f.status)} ${e(f.path)}</code>`).join(" ");
+      el("src-card").innerHTML = `
+        <div><strong>源码状态</strong> · ${src.exists ? dirtyBadge : '<span class="ab-badge ab-warn">首次编译自动准备基线</span>'}</div>
+        <div>目录：<code>${e(src.display_path || "—")}</code></div>
+        <div>基线版本：<code>${e(src.commit || "未检出")}</code> ${src.commit_date ? `(${e(src.commit_date)})` : ""}</div>
+        <div>构建缓存：<code>${e(src.build_dir || "")}</code> · ${src.cache_ready ? '<span style="color:#166534">Makefile 已就绪（支持秒级 --fast）</span>' : '<span class="ab-muted">尚未初始化（首次自动全量配置）</span>'}</div>
+        ${dirtyList ? `<div>改动文件：${dirtyList}${src.dirty_count > 6 ? " …" : ""}</div>` : '<div class="ab-muted">已自动忽略 Windows/WSL CRLF 换行符差异</div>'}
+      `;
+
+      const bins = art.binaries || [];
+      let syncBadge = '<span class="ab-badge ab-err">未编译</span>';
+      if (art.has_patch_conflict) syncBadge = '<span class="ab-badge ab-err">补丁冲突</span>';
+      else if (art.ready && art.needs_rebuild) syncBadge = '<span class="ab-badge ab-warn">源码或补丁已变更，建议重编</span>';
+      else if (art.ready) syncBadge = `<span class="ab-badge ab-ok">${art.static_required ? "静态产物已就绪" : "同源编译产物已就绪"}</span>`;
+
+      const binLines = bins.map(b => {
+        if (!b.exists) return `<div>${e(b.name)}：<span class="ab-muted">未生成</span></div>`;
+        const linkNote = art.static_required ? (b.static ? "静态链接 ✓" : "非静态 ✗") : "Debian12 ABI ✓";
+        return `<div>${e(b.name)}：<code>${e(b.short_sha)}</code> · ${(b.size / 1024).toFixed(0)} KB · ${linkNote} · <span class="ab-muted">${e(b.mtime)}</span></div>`;
+      }).join("");
+      const lb = art.last_build || {};
+      el("art-card").innerHTML = `
+        <div><strong>编译产物</strong> (<code>${e(art.prefix || "")}/bin</code>) · ${syncBadge}</div>
+        ${binLines}
+        <div class="ab-muted">${lb.built_at ? `上次编译：${e(lb.built_at)} (${e(lb.mode)}, ${e(lb.duration_s)}s)` : "支持复用现有产物或点击重编更新指纹"}</div>
+      `;
+    }
+
+    function renderCommandsGuide() {
+      const g = state.commands_guide || {};
+      if (!g.ps_fast) { el("cmd-guide").innerHTML = ""; return; }
+      const items = [
+        ["⚡ PowerShell 秒级增量重编", g.ps_fast],
+        ["🔍 PowerShell 打印完整编译参数查错 (V=1)", g.ps_verbose],
+        ["🛠️ 进入交互式编译容器手敲 make 单步排错", g.ps_shell],
+        ["📋 仅预览底层执行的编译命令（不实际运行）", g.ps_print],
+        ["🐧 WSL 内直接增量编译 (V=1)", g.wsl_verbose],
+      ];
+      el("cmd-guide").innerHTML = items.map(([lbl, cmd]) => `
+        <div class="ab-cmd-line">
+          <strong style="min-width:255px;font-family:system-ui,sans-serif">${e(lbl)}</strong>
+          <span class="ab-cmd-txt">${e(cmd)}</span>
+          <button type="button" data-copy-cmd="${e(cmd)}">复制</button>
+        </div>
+      `).join("");
+    }
+
+    function renderPatches() {
+      const patches = state.patches || [];
+      const prefix = state.app?.patch_prefix || `${state.app?.id || "iccpd"}-`;
+      if (!patches.length) {
+        el("patches-wrap").innerHTML = `<span class="ab-muted">当前无 <code>patches/${e(prefix)}*.patch</code> 持久化补丁。修改源码后可点击「保存修改为补丁」固化到仓库。</span>`;
+        return;
+      }
+      const badgeMap = { applied: "ab-ok", applicable: "ab-ok", conflict: "ab-err", unchecked: "ab-neutral" };
+      const rows = patches.map(p => `<tr>
+        <td><code>${e(p.name)}</code></td>
+        <td><code>${e(p.sha256)}</code> · ${p.lines} 行</td>
+        <td>${e((p.files || []).join(", ") || "—")}</td>
+        <td><span class="ab-badge ${badgeMap[p.state] || "ab-neutral"}">${e(p.detail)}</span></td>
+        <td>${e(p.mtime)}</td>
+        <td>
+          <button type="button" data-patch-view="${e(p.name)}">查看</button>
+          <button type="button" data-patch-del="${e(p.name)}">删除</button>
+        </td>
+      </tr>`).join("");
+      el("patches-wrap").innerHTML = `<table>
+        <thead><tr><th>补丁文件</th><th>指纹 / 行数</th><th>涉及源码</th><th>套用检查</th><th>更新时间</th><th>操作</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>`;
+    }
+
+    function renderTargets() {
+      const targets = state.targets || [];
+      if (!targets.length) {
+        el("targets").innerHTML = `<tr><td colspan="9" class="ab-muted">当前无受管 SONiC 容器节点。可在顶部搭建「实验 C：双台 sonic-vs 做 M-LAG」或在第 1 页签创建 SONiC 节点。</td></tr>`;
+        return;
+      }
+      const syncLabels = {
+        up_to_date: '<span class="ab-badge ab-ok">已同步最新产物</span>',
+        outdated: '<span class="ab-badge ab-warn">待更新</span>',
+        missing: '<span class="ab-badge ab-err">容器内未安装</span>',
+        na: '<span class="ab-badge ab-neutral">不适用</span>',
+      };
+      const origClass = {
+        image_baked: "ab-info",
+        dev_injected: "ab-warn",
+        lab_injected: "ab-warn",
+        image_builtin: "ab-neutral",
+        missing: "ab-err",
+      };
+      el("targets").innerHTML = targets.map(t => {
+        const checked = t.eligible && selectedNodes.has(t.name) ? "checked" : "";
+        const disabled = t.eligible ? "" : "disabled";
+        const dm = t.daemons || {};
+        const dmEntries = Object.entries(dm);
+        const dmText = t.eligible
+          ? (dmEntries.map(([k, v]) => `${e(k)}: ${e(v)}`).join("<br>") || "—")
+          : `<span class="ab-muted">${e(t.reason)}</span>`;
+        const s = t.session || {};
+        let sessText = "—";
+        if (t.eligible) {
+          if (s.summary) sessText = s.ok ? e(s.summary) : `<span class="ab-muted">${e(s.summary)}</span>`;
+          else if (s.ok) sessText = `keepalive: <b>${e(s.keepalive || "—")}</b> · ${e(s.role || "—")} · sync: ${e(s.sync || "—")}`;
+          else sessText = '<span class="ab-muted">未建立或查询中</span>';
+        }
+        const bk = t.backup || {};
+        const bkText = bk.available
+          ? `<code>${e(bk.rollback_sha)}</code> (${bk.count} 份)<br><span class="ab-muted">${e(bk.saved_at)}</span>`
+          : '<span class="ab-muted">暂无备份</span>';
+        const oCls = origClass[t.origin] || "ab-neutral";
+        return `<tr>
+          <td><input type="checkbox" data-node value="${e(t.name)}" ${checked} ${disabled} aria-label="选择 ${e(t.name)}"></td>
+          <td><strong>${e(t.name)}</strong><br><span class="ab-muted">${e(t.image)}</span></td>
+          <td>${t.current_sha ? `<code>${e(t.current_sha)}</code>` : "—"}</td>
+          <td><span class="ab-badge ${oCls}">${e(t.origin_label || "—")}</span></td>
+          <td>${syncLabels[t.sync_state] || syncLabels.na}</td>
+          <td>${dmText}</td>
+          <td>${sessText}</td>
+          <td>${bkText}</td>
+          <td style="white-space:nowrap">
+            <button type="button" data-act="deploy" data-node="${e(t.name)}" ${disabled}>更新</button>
+            <button type="button" data-act="rollback" data-node="${e(t.name)}" ${t.eligible && bk.available ? "" : "disabled"}>回退</button>
+          </td>
+        </tr>`;
+      }).join("");
+    }
+
+    function renderImages() {
+      const img = state.images;
+      if (!img) return;
+      el("sdk-badge").className = "ab-badge " + (img.sdk_ready ? "ab-ok" : "ab-warn");
+      el("sdk-badge").textContent = img.sdk_ready
+        ? `同源 SDK 就绪 (${img.sdk_image}) · Linux 可用 ${img.upstream?.root_avail_gb ?? "?"} GB`
+        : `同源 SDK 待初始化（首次编译自动构建）`;
+
+      if (!el("img-tag").value) {
+        const d = new Date();
+        el("img-tag").value = `wb-${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`;
+      }
+      const readySet = new Set(img.ready_apps || []);
+      const prevChecked = new Set([...el("img-apps").querySelectorAll("input:checked")].map(i => i.value));
+      el("img-apps").innerHTML = (state.catalog || []).map(c => {
+        const ok = readySet.has(c.id);
+        const chk = ok && (prevChecked.size === 0 || prevChecked.has(c.id)) ? "checked" : "";
+        return `<label style="opacity:${ok ? 1 : 0.5}" title="${ok ? "产物已就绪，可打入镜像" : "尚未编译产物"}">
+          <input type="checkbox" value="${e(c.id)}" ${chk} ${ok ? "" : "disabled"}> <code>${e(c.id)}</code>
+        </label>`;
+      }).join(" ");
+
+      const list = img.images || [];
+      el("img-table-wrap").innerHTML = list.length ? `<table>
+        <thead><tr><th>镜像引用</th><th>类型</th><th>内置自研组件</th><th>大小 / 创建</th><th>在用容器</th><th>操作</th></tr></thead>
+        <tbody>${list.map(it => {
+          const canDel = it.workbench_built && it.tag !== "latest" && !(it.containers?.length);
+          return `<tr>
+            <td><code>${e(it.ref)}</code> <span class="ab-muted">(${e(it.id)})</span></td>
+            <td>${it.workbench_built ? '<span class="ab-badge ab-info">🏷️ 工作台自研镜像</span>' : '<span class="ab-badge ab-neutral">📦 官方基底镜像</span>'}</td>
+            <td>${it.baked_apps?.length ? it.baked_apps.map(a => `<code>${e(a)}</code>`).join(" ") : '<span class="ab-muted">原生未注入</span>'}</td>
+            <td>${e(it.size)} · <span class="ab-muted">${e(it.built_at || it.created)}</span></td>
+            <td>${it.containers?.length ? it.containers.map(c => `<code>${e(c)}</code>`).join(" ") : '<span class="ab-muted">未使用</span>'}</td>
+            <td>${canDel ? `<button type="button" data-img-del="${e(it.ref)}">删除</button>` : '<span class="ab-muted">—</span>'}</td>
+          </tr>`;
+        }).join("")}</tbody>
+      </table>` : '<span class="ab-muted">未检测到 docker-sonic-vs 镜像</span>';
+    }
+
+    function renderJobAndHistory() {
+      const job = state.job || {};
+      if (job.running) {
+        el("job-state").className = "ab-badge ab-warn";
+        el("job-state").textContent = "执行中";
+      } else if (job.ok === true) {
+        el("job-state").className = "ab-badge ab-ok";
+        el("job-state").textContent = "已完成";
+      } else if (job.ok === false) {
+        el("job-state").className = "ab-badge ab-err";
+        el("job-state").textContent = "失败";
+      } else {
+        el("job-state").className = "ab-badge ab-neutral";
+        el("job-state").textContent = "空闲";
+      }
+      const metaParts = [job.title, job.phase, job.elapsed_s != null ? `耗时 ${job.elapsed_s}s` : "", job.summary || job.error].filter(Boolean);
+      el("job-meta").textContent = metaParts.join(" · ");
+
+      const latestCmd = (job.executed_cmds || []).slice(-1)[0] || "";
+      if (latestCmd && latestCmd !== lastEchoCmd) {
+        lastEchoCmd = latestCmd;
+        if (typeof window.showCmdEcho === "function") window.showCmdEcho(latestCmd);
+      }
+
+      const errs = job.compiler_errors || [];
+      if (job.ok === false && errs.length) {
+        const g = state.commands_guide || {};
+        el("err-box").hidden = false;
+        el("err-box").innerHTML = `
+          <div><strong>❌ 捕获到关键编译错误（共 ${errs.length} 处）—— 可直接复制下方命令在终端复现定位：</strong></div>
+          <pre style="background:#fff;border:1px solid #fecaca;padding:6px 8px;border-radius:4px;margin:5px 0;font:11.5px/1.45 Consolas,monospace;color:#991b1b;white-space:pre-wrap">${e(errs.join("\n"))}</pre>
+          <div class="ab-row" style="margin:2px 0">
+            <button type="button" data-copy-cmd="${e(g.ps_verbose || "")}">复制 V=1 复现命令</button>
+            <button type="button" data-copy-cmd="${e(g.ps_shell || "")}">复制 --shell 进入容器排错命令</button>
+          </div>
+        `;
+      } else {
+        el("err-box").hidden = true;
+      }
+
+      if (job.log) {
+        el("job-log").textContent = job.log;
+        el("job-log").scrollTop = el("job-log").scrollHeight;
+      }
+
+      const hist = state.history || [];
+      el("history").innerHTML = hist.length ? `<table>
+        <thead><tr><th>时间</th><th>动作</th><th>结果</th><th>指纹 / 标签</th><th>详情</th></tr></thead>
+        <tbody>${hist.map(h => `<tr>
+          <td>${e(h.ts)}</td>
+          <td><code>${e(h.action)}</code></td>
+          <td>${h.ok ? '<span style="color:#166534;font-weight:700">成功</span>' : '<span style="color:#b91c1c;font-weight:700">失败</span>'}</td>
+          <td>${h.sha ? `<code>${e(h.sha)}</code>` : "—"}</td>
+          <td>${e(h.detail || "")}</td>
+        </tr>`).join("")}</tbody>
+      </table>` : '<span class="ab-muted">暂无操作记录</span>';
+    }
+
+    function populateAppSelect(catalog, activeId) {
+      const sel = el("app");
+      sel.replaceChildren();
+      for (const item of catalog || []) {
+        const opt = new Option(item.supported ? item.title : `${item.title} [${item.stage}]`, item.id);
+        opt.disabled = !item.supported;
+        sel.add(opt);
+      }
+      sel.value = activeId || "iccpd";
+    }
+
+    async function refresh(jobOnly = false) {
+      clearTimeout(pollTimer);
+      try {
+        const curApp = el("app").value || "iccpd";
+        const url = `/api/app-build/status?app=${encodeURIComponent(curApp)}` + (jobOnly ? "&targets=0&images=0" : "");
+        const data = await (await fetch(url, {cache: "no-store"})).json();
+        if (!data.ok) throw new Error(data.error || "读取编译状态失败");
+
+        const prevTargets = state?.targets;
+        const prevImages = state?.images;
+        state = data;
+        if (jobOnly) {
+          if (prevTargets) state.targets = prevTargets;
+          if (prevImages) state.images = prevImages;
+        }
+
+        populateAppSelect(data.catalog, data.app?.id);
+        renderSourceAndArtifacts();
+        renderCommandsGuide();
+        renderPatches();
+        if (!jobOnly) {
+          for (const t of data.targets || []) {
+            if (t.eligible && selectedNodes.size === 0 && t.sync_state !== "up_to_date") {
+              selectedNodes.add(t.name);
+            }
+          }
+          renderTargets();
+          renderImages();
+        }
+        renderJobAndHistory();
+        updateButtons();
+
+        const nowRunning = Boolean(data.job?.running);
+        if (wasRunning && !nowRunning) {
+          wasRunning = false;
+          return refresh(false);
+        }
+        wasRunning = nowRunning;
+        if (nowRunning) {
+          pollTimer = setTimeout(() => refresh(true), 1000);
+        } else {
+          setNotice("更新于 " + new Date().toLocaleTimeString());
+        }
+      } catch (err) {
+        setNotice(err.message, true);
+      }
+    }
+
+    async function runAction(path, payload) {
+      if (busy) return;
+      busy = true;
+      updateButtons();
+      try {
+        const res = await postJson(path, {app: el("app").value || "iccpd", ...payload});
+        if (!res.ok) throw new Error(res.error || "操作失败");
+        if (res.job) {
+          state.job = res.job;
+          wasRunning = Boolean(res.job.running);
+          renderJobAndHistory();
+          if (wasRunning) pollTimer = setTimeout(() => refresh(true), 600);
+        } else {
+          await refresh(false);
+        }
+      } catch (err) {
+        setNotice(err.message, true);
+      } finally {
+        busy = false;
+        updateButtons();
+      }
+    }
+
+    async function showDiff(patchName = "") {
+      busy = true;
+      updateButtons();
+      try {
+        const q = patchName ? `&patch=${encodeURIComponent(patchName)}` : "";
+        const res = await (await fetch(`/api/app-build/diff?app=${encodeURIComponent(el("app").value || "iccpd")}${q}`, {cache: "no-store"})).json();
+        if (!res.ok) throw new Error(res.error || "读取差异失败");
+        el("diff-title").textContent = patchName ? `补丁内容：patches/${patchName}` : `工作区代码差异（对比 HEAD ${res.commit || ""}，已忽略 CRLF）`;
+        el("diff-view").textContent = res.diff || "（当前工作区没有有效代码差异）";
+        el("diff-wrap").hidden = false;
+      } catch (err) {
+        setNotice(err.message, true);
+      } finally {
+        busy = false;
+        updateButtons();
+      }
+    }
+
+    el("app").onchange = () => {
+      selectedNodes.clear();
+      el("diff-wrap").hidden = true;
+      return refresh(false);
+    };
+    el("refresh").onclick = () => refresh(false);
+    el("diff-btn").onclick = () => showDiff("");
+    el("diff-close").onclick = () => { el("diff-wrap").hidden = true; };
+
+    document.getElementById("btab-build").addEventListener("click", ev => {
+      const cpBtn = ev.target.closest("[data-copy-cmd]");
+      if (cpBtn && cpBtn.dataset.copyCmd) copyText(cpBtn.dataset.copyCmd, cpBtn);
+    });
+
+    el("save-patch").onclick = async () => {
+      const name = el("patch-input").value.trim();
+      if (!name) { setNotice("请先输入补丁名称（例如 debug-log）", true); el("patch-input").focus(); return; }
+      await runAction("/api/app-build/patch", {action: "save", name});
+      el("patch-input").value = "";
+    };
+
+    el("patches-wrap").onclick = async ev => {
+      const viewBtn = ev.target.closest("[data-patch-view]");
+      if (viewBtn) return showDiff(viewBtn.dataset.patchView);
+      const delBtn = ev.target.closest("[data-patch-del]");
+      if (delBtn && confirm(`确认删除补丁 patches/${delBtn.dataset.patchDel}？`)) {
+        await runAction("/api/app-build/patch", {action: "delete", name: delBtn.dataset.patchDel});
+      }
+    };
+
+    el("build-fast").onclick = () => runAction("/api/app-build/build", {mode: "fast", verbose: el("opt-verbose").checked});
+    el("build-full").onclick = () => runAction("/api/app-build/build", {mode: "full", verbose: el("opt-verbose").checked});
+    el("build-clean").onclick = () => {
+      if (confirm("确认清理当前组件的编译缓存目录？下次编译将重新执行 autogen 与 configure。")) {
+        runAction("/api/app-build/build", {mode: "clean"});
+      }
+    };
+
+    el("img-preflight").onclick = () => runAction("/api/app-build/image", {action: "build", mode: "preflight"});
+    el("img-derive").onclick = () => {
+      const tag = el("img-tag").value.trim();
+      if (!tag) { setNotice("请输入镜像标签名", true); el("img-tag").focus(); return; }
+      const apps = [...el("img-apps").querySelectorAll("input:checked")].map(i => i.value);
+      if (!apps.length) { setNotice("请至少勾选一个已编译就绪的组件打入镜像", true); return; }
+      runAction("/api/app-build/image", {action: "build", mode: "derive", tag, apps});
+    };
+    el("img-table-wrap").onclick = ev => {
+      const del = ev.target.closest("[data-img-del]");
+      if (del && confirm(`确认删除自定义镜像 ${del.dataset.imgDel}？`)) {
+        runAction("/api/app-build/image", {action: "delete", image: del.dataset.imgDel});
+      }
+    };
+
+    el("sel-all").onchange = () => {
+      targetInputs().forEach(i => {
+        i.checked = el("sel-all").checked;
+        if (i.checked) selectedNodes.add(i.value); else selectedNodes.delete(i.value);
+      });
+      updateButtons();
+    };
+
+    el("targets").onchange = ev => {
+      if (ev.target.matches("input[data-node]")) {
+        if (ev.target.checked) selectedNodes.add(ev.target.value);
+        else selectedNodes.delete(ev.target.value);
+        updateButtons();
+      }
+    };
+
+    function deployOptions() {
+      return {
+        backup: el("opt-backup").checked,
+        verify: el("opt-verify").checked,
+        auto_rollback: el("opt-rollback").checked,
+      };
+    }
+
+    el("targets").onclick = ev => {
+      const btn = ev.target.closest("button[data-act]");
+      if (!btn) return;
+      const node = btn.dataset.node;
+      const appName = state?.app?.id || "iccpd";
+      if (btn.dataset.act === "deploy") {
+        runAction("/api/app-build/deploy", {targets: [node], ...deployOptions()});
+      } else if (confirm(`确认将 ${node} 的 ${appName} 回退到上一备份版本并平滑重启守护进程？`)) {
+        runAction("/api/app-build/rollback", {targets: [node], verify: el("opt-verify").checked});
+      }
+    };
+
+    el("deploy-sel").onclick = () => {
+      const nodes = checkedNodes();
+      if (!nodes.length) return;
+      runAction("/api/app-build/deploy", {targets: nodes, ...deployOptions()});
+    };
+
+    el("rollback-sel").onclick = () => {
+      const nodes = checkedNodes();
+      if (!nodes.length) return;
+      if (confirm(`确认按序回退节点 ${nodes.join(", ")} 到备份版本？`)) {
+        runAction("/api/app-build/rollback", {targets: nodes, verify: el("opt-verify").checked});
+      }
+    };
+
+    function focusTestsPane() {
+      document.getElementById("builderWrap").style.display = "block";
+      document.getElementById("toggleBuilderBtn")?.classList.add("active");
+      document.querySelectorAll("#builderTabs button").forEach(b => b.classList.toggle("active", b.dataset.btab === "tests"));
+      document.querySelectorAll(".btab-pane").forEach(p => p.classList.toggle("active", p.id === "btab-tests"));
+    }
+
+    el("run-mlag-read").onclick = async () => {
+      focusTestsPane();
+      await runProtocolTests(activeProtocol(), "read");
+    };
+
+    el("open-mlag-full").onclick = async () => {
+      focusTestsPane();
+      await runProtocolTests(activeProtocol(), "full");
+    };
+
+    return {
+      open() { return refresh(false); },
+    };
+  })();

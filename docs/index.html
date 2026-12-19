@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>通用可视化网络实验工作台 — 安装部署与实操教程</title>
+  <style>
+    :root {
+      --navy: #0b2545;
+      --blue: #1f6feb;
+      --teal: #0e7c66;
+      --indigo: #4f46e5;
+      --bg: #f4f7fb;
+      --card: #ffffff;
+      --border: #e2e8f0;
+      --ink: #1e293b;
+      --muted: #64748b;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--ink); font-family: "Microsoft YaHei", "Segoe UI", sans-serif; line-height: 1.65; }
+    main { max-width: 1100px; margin: 0 auto; padding: 24px 18px 64px; }
+    .hero {
+      background: linear-gradient(135deg, #0b2545 0%, #1d4ed8 55%, #0e7c66 100%);
+      color: #fff; padding: 28px 32px; border-radius: 14px;
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 16px;
+      box-shadow: 0 8px 22px rgba(11, 37, 69, 0.14);
+    }
+    .hero h1 { margin: 0 0 8px; font-size: 25px; }
+    .hero p { margin: 0; color: #dbeafe; font-size: 14px; max-width: 680px; }
+    .btn-go {
+      display: inline-block; background: #10b981; color: #fff; text-decoration: none;
+      padding: 11px 20px; border-radius: 9px; font-weight: 700; font-size: 14px;
+    }
+    .btn-go:hover { background: #059669; }
+    .toc {
+      display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 20px;
+      background: #fff; padding: 12px 16px; border-radius: 10px; border: 1px solid var(--border);
+    }
+    .toc a {
+      text-decoration: none; color: var(--navy); background: #f1f5f9;
+      padding: 5px 12px; border-radius: 6px; font-size: 13px; font-weight: 600;
+    }
+    .toc a:hover { background: #dbeafe; color: var(--blue); }
+    section {
+      background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+      padding: 20px 24px; margin-bottom: 18px; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+    }
+    h2 { margin: 0 0 12px; font-size: 19px; color: var(--navy); border-left: 4px solid var(--blue); padding-left: 10px; }
+    h3 { margin: 16px 0 8px; font-size: 15.5px; color: #0f172a; }
+    pre {
+      background: #0f172a; color: #e2e8f0; padding: 12px 14px; border-radius: 8px;
+      overflow-x: auto; font-family: Consolas, monospace; font-size: 13px; margin: 8px 0 12px;
+    }
+    code { font-family: Consolas, monospace; background: #eff6ff; color: #1d4ed8; padding: 1px 5px; border-radius: 4px; font-size: 12.5px; }
+    pre code { background: none; color: inherit; padding: 0; }
+    table { width: 100%; border-collapse: collapse; font-size: 13.5px; margin: 10px 0; }
+    th, td { border: 1px solid var(--border); padding: 9px 12px; text-align: left; vertical-align: top; }
+    th { background: #f8fafc; color: var(--navy); }
+    .tip { background: #ecfdf5; border: 1px solid #a7f3d0; color: #065f46; padding: 10px 14px; border-radius: 8px; font-size: 13.5px; margin: 10px 0; }
+    .warn { background: #fffbeb; border: 1px solid #fde68a; color: #92400e; padding: 10px 14px; border-radius: 8px; font-size: 13.5px; margin: 10px 0; }
+    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 14px; margin-top: 10px; }
+    .preset-card { border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; background: #f8fafc; }
+    .preset-card h4 { margin: 0 0 6px; color: var(--navy); font-size: 15px; }
+    .preset-card p { margin: 0; font-size: 13px; color: #475569; }
+  </style>
+</head>
+<body>
+<main>
+  <div class="hero">
+    <div>
+      <h1>🛠️ 通用可视化网络实验工作台 — 安装与实操教程</h1>
+      <p>零外部 Python 依赖 · 支持原生 Linux 与 Windows WSL2 · 覆盖 LACP 聚合、VLAN 交换、ECMP 路由、OSPF/BGP、VXLAN 大二层与在线报文解码</p>
+    </div>
+    <a id="openWbBtn" href="/" class="btn-go">🚀 返回实验工作台</a>
+  </div>
+
+  <p class="warn">仅限隔离实验环境，勿对外开放管理端口。<a href="/README.md">容器与编译操作说明</a></p>
+  <div class="toc">
+    <a href="#sec-install">1. 一键安装与启动</a>
+    <a href="#sec-presets">2. 三大内置拓扑一键体验</a>
+    <a href="#sec-builder">3. 自定义搭建 13 个页签</a>
+    <a href="#sec-traffic-pcap">4. 发流压测与在线抓包拆解</a>
+    <a href="#sec-templates">5. 模板保存导出与回退保护</a>
+    <a href="#sec-faq">6. 常见问题排坑 (FAQ)</a>
+  </div>
+
+  <section id="sec-install">
+    <h2>1. 环境安装与启停（Linux / Windows WSL2 通用）</h2>
+    <h3>步骤 1：一键安装依赖并体检</h3>
+    <pre><code># 进入解压后的 net-workbench 目录（需 root 或 sudo 权限）：
+sudo bash install.sh
+
+# 如需仅做只读环境检查：
+sudo bash install.sh --check</code></pre>
+
+    <div class="warn">
+      <strong>Windows WSL2 用户提示：</strong>微软默认 WSL2 内核直接支持 VLAN、Bridge、ECMP、OSPF/BGP 与 VXLAN，但默认未编译 <code>CONFIG_NET_TEAM</code>（LACP 聚合驱动）。若体检提示缺少该模块，执行一次 <code>sudo bash scripts/build-wsl-kernel.sh</code>，按脚本末尾提示写入 <code>%USERPROFILE%\.wslconfig</code> 并在 PowerShell 执行 <code>wsl --shutdown</code> 即可永久开启。原生 Linux 发行版自带该驱动，无需此步骤。
+    </div>
+
+    <h3>步骤 2：启动与停止实验台</h3>
+    <pre><code># 后台守护启动（默认监听 http://127.0.0.1:8765）
+sudo bash start-workbench.sh
+
+# 停止服务
+sudo bash stop-workbench.sh</code></pre>
+    <p>若默认端口 <code>8765</code> 被占用，复制 <code>cp lab.env.example lab.env</code> 修改其中的 <code>LAB_WEB_PORT</code> 后重新执行 <code>sudo bash start-workbench.sh</code> 即可。</p>
+  </section>
+
+  <section id="sec-presets">
+    <h2>2. 内置实验拓扑一键体验</h2>
+    <p>顶部「实验模板」选中实验后点「搭建 / 恢复」。除下列三种拓扑外，实验 B 创建 SONiC PortChannel 和 VLAN 20 打流路径，实验 C 创建双 Leaf 双活环境并打开第 10 页签。</p>
+    <div class="grid-3">
+      <div class="preset-card">
+        <h4>🚇 数据中心 VXLAN (2-Spine × 3-Leaf × 3-Host)</h4>
+        <p>标准三层 Clos 架构：双 Spine 三层 ECMP 转发（MTU 1550），3 台 Leaf 组建 VNI 100（头端复制 + 动态 MAC 学习），3 台主机同处 <code>10.100.0.1~3/24</code> 跨三层二层直通。启动 32 流发包可直观观测双 Spine 50%:50% 负载均摊与旁路主机零泛洪。</p>
+      </div>
+      <div class="preset-card">
+        <h4>⚡ 二层数据中心 (双交换机 LACP Trunk + VLAN)</h4>
+        <p><code>sw1 ↔ sw2</code> 通过双线 LACP PortChannel 组建 Trunk 干道透传 VLAN 10/20，两侧 4 台服务器接入不同 Access 口，直观验证同 VLAN 跨交换机互通与异 VLAN 二层隔离。</p>
+      </div>
+      <div class="preset-card">
+        <h4>🔗 实验 A (双机双线 LACP 负载分担与倒换)</h4>
+        <p>最精简的 <code>sw ↔ peer</code> 双成员口 LACP 对打模型。对比「32 流五元组哈希均分」与「单流固定走单线」，并在发流时点击成员口 <strong>置 Down</strong> 观测切换及丢包情况。</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="sec-builder">
+    <h2>3. 在线自定义网络搭建（13 个功能页签）</h2>
+    <table>
+      <tr><th style="width:210px;">工具栏页签</th><th>核心用途与操作要点</th></tr>
+      <tr><td><strong>1. 节点 (Namespace)</strong></td><td>创建、重命名或删除独立的虚拟路由器/交换机/主机节点（<code>ip netns</code>）；顶部总览表可一键跳转配路由或删空节点。</td></tr>
+      <tr><td><strong>2. 连线 (veth) 与删口</strong></td><td>在任意两个节点之间拉虚拟网线（自动防同名冲突），支持行内重命名网口与上下游依赖关系安全校验。</td></tr>
+      <tr><td><strong>3. IP / 静态路由 / ECMP</strong></td><td>分为两张独立卡片：① 给网口绑 IPv4/掩码；② 添加默认网关 <code>default</code>、普通静态路由或双下一跳 ECMP 路由（勾选「同时开转发」自动启用 <code>ip_forward=1</code>）。</td></tr>
+      <tr><td><strong>4. LACP LAG / 网桥</strong></td><td>一键拉起 <code>teamd</code> LACP 聚合口或 Linux 二层交换网桥（<code>bridge</code>），支持在总览表行内动态增删成员口。</td></tr>
+      <tr><td><strong>5. 二层 VLAN 与 MAC 表</strong></td><td>为网桥端口配置 <code>Access PVID</code> 或 <code>Trunk VIDs</code>，创建 802.1Q SVI 三层网关口，实时查看交换机动态学习的 MAC 地址转发表（FDB）。</td></tr>
+      <tr><td><strong>6. OSPF / BGP 动态路由</strong></td><td>按节点独立拉起 FRR 路由引擎，图形化宣告 OSPF 网段、建立 eBGP/iBGP 邻居，或直接在网页端运行原生 <code>vtysh</code> 交换机命令（如 <code>show ip route</code>）。</td></tr>
+      <tr><td><strong>7. 高阶 ip 工具箱</strong></td><td>绑定静态 ARP、创建 <strong>VXLAN 隧道</strong>（对端 VTEP 支持填单个或多个逗号分隔 IP）、创建 VRF 虚拟路由表、Dummy Loopback 口、修改 MTU/MAC、添加 <code>ip rule</code> 策略路由。</td></tr>
+      <tr><td><strong>8. Ping 测试</strong></td><td>任选源节点向目标 IP 发起 ICMP 探测，快速验证二/三层连通性、TTL 跳数变化与往返时延。</td></tr>
+      <tr><td><strong>9. 控制台与命令日志</strong></td><td>在任意命名空间或容器内执行命令，回看工作台执行过的全部命令、返回码与输出。</td></tr>
+      <tr><td><strong>10. M-LAG 双活 (sonic-vs)</strong></td><td>一键搭建两台 <code>docker-sonic-vs</code> Leaf（注入静态编译的 <code>iccpd</code>）、双归服务器与 FRR Spine；7 个故障场景配合序号打流统计丢包与中断时长，并排对比两台 Leaf 的 CONFIG_DB / APPL_DB / STATE_DB / ASIC_DB。需要 Docker、<code>docker-sonic-vs</code> 镜像和一次 <code>sudo bash scripts/build-iccpd.sh</code>，页签内「环境检查」会逐项提示。</td></tr>
+      <tr><td>11. LLDP</td><td>搭建双 VS 四链路模板，核对邻居、端口标识、TLV 和收发统计。</td></tr>
+      <tr><td>12. 编译与版本管理</td><td>准备源码和 SDK 后选择组件、检查差异、编译并备份部署。操作会重启进程，可能中断流量。</td></tr>
+      <tr><td>13. 自动化测试中心</td><td>先按协议运行只读检查。主动探测可能断链，完整回归会清空并重建拓扑。报告支持 HTML 和 JSON。</td></tr>
+    </table>
+  </section>
+
+  <section id="sec-traffic-pcap">
+    <h2>4. 持续发流压测与在线 Wireshark 级抓包解码</h2>
+    <ul>
+      <li><strong>画布交互技巧</strong>：拖拽节点标题栏任意摆放位置、拖拽空白处平移画布、<code>Ctrl + 滚轮</code> 无级缩放、<code>Ctrl + Z</code> 撤销移动；右下角可拖拽拉高画布高度。</li>
+      <li><strong>三态列排序</strong>：所有资源表、抓包表和 Syslog 日志表点击表头均可切换 <strong>原始顺序 (▬) → 升序 (▲) → 降序 (▼)</strong>，支持 IPv4 地址数值大小比较。</li>
+      <li><strong>在线抓包拆解</strong>：点击任意接口监控卡片上的 <strong><code>🦈 抓包</code></strong> 按钮即可展开三栏抓包分析器（支持预设过滤按钮如 <code>LACP (0x8809)</code>、<code>VXLAN 隧道(4789)</code>、<code>M-LAG ICCP(8888)</code>、<code>ARP + ICMP</code>、<code>OSPF + BGP</code>），点击单条报文即可查看逐层协议树与 Hex 十六进制字节对照，或点击 <strong><code>💾 下载 .pcap</code></strong> 保存到本地。</li>
+    </ul>
+  </section>
+
+  <section id="sec-templates">
+    <h2>5. 拓扑快照保存、恢复与防误删保护</h2>
+    <ul>
+      <li><strong>保存模板</strong>：输入名称保存受管节点、连线、网络配置、画布和监控、发流、抓包及日志参数。顶部「我的实验」恢复时不会自动发流或抓包。实验 C 按标准配置重建，不回放故障和临时修改。</li>
+      <li><strong>清空前备份</strong>：顶部「实验模板 → 自动备份与快照」可恢复清空前的实验。恢复该备份本身时不再覆盖备份。</li>
+    </ul>
+  </section>
+
+  <section id="sec-faq">
+    <h2>6. 常见问题排坑 (FAQ)</h2>
+    <ul>
+      <li><strong>Q1：两台跨路由器的主机配了 IP 还是 Ping 不通？</strong><br>
+        请检查：① 中间路由器节点是否已开启 <code>ip_forward=1</code>（在 Tab 3 配路由勾选「同时开转发」或在 Tab 7 点击「一键开启三层路由转发」）；② 两端主机是否配置了指向中间路由器接口 IP（注意不是指向自己接口 IP！）的 <code>default</code> 默认网关或回程路由。</li>
+      <li><strong>Q2：为什么 Syslog 里搜不到昨天测试时的历史日志？</strong><br>
+        Linux <code>rsyslog</code> 每天凌晨会自动将昨日日志轮转为 <code>/var/log/syslog.1</code>。当搜索无结果时，日志面板会自动弹出提示条，点击其中的「一键同时检索历史轮转日志」即可。</li>
+      <li><strong>Q3：VXLAN 大包 Ping（如 <code>ping -s 1472</code>）不通怎么办？</strong><br>
+        VXLAN 外层封装会增加 50 字节开销（14B Eth + 20B IP + 8B UDP + 8B VXLAN）。在 Tab 7 将底层 Underlay 物理连线接口的 MTU 调大至 <code>1550</code>（或将内层主机口 MTU 调为 <code>1450</code>）即可满载透传。</li>
+    </ul>
+  </section>
+</main>
+<script>
+  if (!location.protocol.startsWith('http')) {
+    document.getElementById('openWbBtn').href = 'http://127.0.0.1:8765/';
+  }
+</script>
+</body>
+</html>

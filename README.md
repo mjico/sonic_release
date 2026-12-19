@@ -1,0 +1,78 @@
+# WSL & 容器通用网络实验工作台
+
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+
+在 Windows WSL2 或原生 Linux 上，用浏览器连接 Linux 网络命名空间、Docker 主机和 SONiC 虚拟交换机。支持拓扑编排、抓包、发流、故障演练、组件编译和协议测试。普通 Linux 拓扑不需要 Docker。
+
+**仅供隔离实验环境使用。** 服务具有 root 权限，可执行命令、修改路由、管理容器并记录命令输出。默认监听 `127.0.0.1:8765`，请勿对外开放或转发此端口。不要在生产主机或已有其他实验实例的环境运行。只导入可信模板，不要在控制台输入凭据。
+
+## 快速开始
+
+推荐 Ubuntu 24.04、Python 3.10+ 和 Git。Windows 用户先进入 WSL2 的 Ubuntu 终端。以下命令在 Linux 中运行：
+
+```bash
+git clone https://github.com/mjico/sonic_relese.git
+cd sonic_relese
+sudo bash install.sh
+sudo bash start-workbench.sh
+```
+
+访问 [工作台](http://127.0.0.1:8765/) 或 [图文操作说明](http://127.0.0.1:8765/docs/)。首次可从「实验模板」选择 VXLAN，搭建后在 Ping 页测试主机互通，再选择接口抓包。清空或恢复模板前先保存所需配置。
+
+- 仅检查依赖：`sudo bash install.sh --check`。如缺少 `CONFIG_NET_TEAM`，WSL2 用户可在专用实验环境运行 `sudo bash scripts/build-wsl-kernel.sh`，按提示配置 `.wslconfig`。保存所有 WSL 工作后再从 PowerShell 执行 `wsl --shutdown` 并重新进入。该操作会停止所有 WSL 实例。
+- 查看状态：`sudo bash start-workbench.sh --status`。停止：`sudo bash stop-workbench.sh`。启停脚本会管理系统服务和端口，请先确认端口未被其他程序使用。
+- 若克隆到 Windows 盘，安装后也可双击 `start-workbench.bat` / `stop-workbench.bat`（默认发行版 `Ubuntu-24.04`、端口 `8765`）。自定义环境可复制 `lab.env.example` 为 `lab.env`，修改后用 Linux 命令启停。
+
+## 实验与测试
+
+| 页签 | 操作 |
+|---|---|
+| 1–2 | 创建节点和 veth 连线。SONiC 节点先接线再启动，新增接口后按提示保存并重启。 |
+| 3–5 | 配置地址、路由、ECMP、LACP、网桥、VLAN，观察 MAC 学习。 |
+| 6–9 | 使用 FRR 配置 OSPF/BGP，设置 VXLAN、VRF 和策略路由，执行 Ping，查看控制台与命令日志。 |
+| 10 | 实验 C：验证双 Leaf 的 ICCP、双归聚合和 BGP；故障演练可能中断转发。 |
+| 11 | 双 VS 四链路 LLDP：核对邻居、端口、TLV 与收发计数。 |
+| 12 | 查看源码差异、保存补丁、编译组件、部署回退和打包镜像。 |
+| 13 | 先运行适用的只读检查，再按需运行主动探测或完整回归，导出 HTML / JSON。 |
+
+实验 A 在 Linux 上验证双链路 LACP。实验 B 通过 SONiC PortChannel 和 VLAN 验证双归发流。接口监控支持多流统计、协议解码和 pcap 导出。**完整回归会拆除并重建拓扑**，不能恢复进程内状态、临时修改或历史计数器，请单独检查恢复结果。
+
+## SONiC VS 与组件构建
+
+容器实验需要可运行特权容器的 Docker Engine、相应内核模块和可信的 `docker-sonic-vs:latest`。可自行导入镜像，或检查 `lab.env.example` 中的下载地址后执行：
+
+```bash
+sudo bash scripts/download-sonic-vs.sh
+sudo docker load -i /var/tmp/sonic/docker-sonic-vs.gz
+sudo docker image inspect docker-sonic-vs:latest
+```
+
+上游构建地址和 `latest` 会变化。下载后请核对来源、版本与校验信息。网页实验 B 不需要额外脚本；旧版 CLI 回归 `lab-regression.py b` 另需核验并安装上游 [create_vnet.sh](https://github.com/sonic-net/sonic-buildimage/blob/master/platform/vs/create_vnet.sh) 到 `/root/create_vnet.sh`。
+
+```bash
+# 实验 C：先准备 iccpd，再从网页搭建
+sudo bash scripts/build-app.sh iccpd
+
+# 容器组件：需要联网、Docker 及足够的 Linux 磁盘和内存
+sudo bash scripts/setup-sonic-vs-sdk.sh
+sudo bash scripts/build-app.sh teamd
+sudo bash scripts/build-app.sh mclagsyncd --fast --verbose --print-cmd
+sudo bash scripts/build-app.sh mclagsyncd --fast --verbose
+sudo env MAKE_JOBS=2 bash scripts/build-app.sh orchagent --fast
+sudo python3 scripts/sonic_app_build.py image derive --tag wb-local --apps auto
+```
+
+`--print-cmd` 仅预览，`--fast` 复用编译缓存，`--verbose` 显示编译器命令。首次构建后可用 `sudo bash scripts/build-app.sh mclagsyncd --shell` 进入构建目录执行 `make -j1 V=1`。头文件或链接符号不匹配时，请核对 VS 镜像与 SDK 的版本，不能假定任意 `latest` 都兼容。
+
+构建脚本按需下载上游源码至 `src/`、`ref-src/`。可用 `sudo bash scripts/fetch-sources.sh sdk` 单独准备 SWSS 等源码。宿主机版 `teamd` 使用 `sudo bash scripts/build-teamd.sh`，该脚本会停止现有 teamd 进程，勿在运行实验时执行。
+
+仅在专用实验 C 中选择目标 Leaf，确认有可恢复的快照后再部署。热更可能重启协议进程并中断流量。完成后检查会话、聚合成员及转发，必要时回退：
+
+```bash
+sudo bash scripts/deploy-app.sh mclagsyncd Leaf1
+sudo bash scripts/deploy-app.sh mclagsyncd Leaf1 --rollback
+```
+
+## 许可
+
+Copyright 2026 mjico.hu。原创工作台代码、说明和模板按 [GNU GPL 第 3 版](LICENSE)（`GPL-3.0-only`）提供，不提供担保。本项目并非 SONiC 官方发行版。请参阅 [版权声明](NOTICE)、[第三方许可说明](THIRD_PARTY_NOTICES.md) 和 [安全反馈](SECURITY.md)。
