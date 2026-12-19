@@ -1111,13 +1111,19 @@ class PacketCaptureManager:
 
         with self.lock:
             self._terminate_proc_locked("切换新抓包任务")
-            # 清理旧临时文件
+            # 清理旧临时文件（含服务重启前遗留的 cap_* 临时文件）
             for old_f in (self.pcap_path, self.stderr_path):
                 if old_f and os.path.exists(old_f):
                     try:
                         os.remove(old_f)
                     except Exception:
                         pass
+            try:
+                for fn in os.listdir(CAPTURE_DIR):
+                    if fn.startswith("cap_") and fn.endswith((".pcap", ".err")):
+                        os.remove(os.path.join(CAPTURE_DIR, fn))
+            except OSError:
+                pass
 
             self.session_id = int(time.time() * 1000)
             safe_sc = re.sub(r"[^a-zA-Z0-9_-]", "_", scope)

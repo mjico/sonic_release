@@ -569,7 +569,7 @@ def vxlan_add(name: str, vtep: str, vni: int, src_ip: str, vlan: str, remotes: l
         raise ValueError(f"SONiC 一台交换机只有一个 VTEP，已有 {', '.join(tunnels)}：请沿用这个名字")
     have_src = (tunnels.get(vtep) or {}).get("src_ip", "")
     if have_src and have_src != src_ip:
-        raise ValueError(f"VTEP {vtep} 的源地址已是 {have_src}：要换源地址先在第 3 页签删掉 {vtep}")
+        raise ValueError(f"VTEP {vtep} 的源地址已是 {have_src}：要换源地址先在「IP 地址 / 静态路由」页签删掉 {vtep}")
     if src_ip not in _local_ips(name):
         raise ValueError(f"本端 VTEP IP {src_ip} 不在本节点的三层口上：先给 Loopback0 配 {src_ip}/32")
     _ensure_vlan(name, vid, cmds)
@@ -743,7 +743,7 @@ def table_route(name: str, action: str, dst: str, hops: list[tuple[str, str]], t
     stale = {old_dst} - {dst} if action == "update" and old_dst else set()
     if VRF_RE.match(table):
         if table not in cfgdb_table(name, "VRF"):
-            raise ValueError(f"本节点没有 VRF {table}，先在第 7 页签建")
+            raise ValueError(f"本节点没有 VRF {table}，先在「高阶网络工具」页签建")
         have = cfgdb_table(name, "STATIC_ROUTE")
         if action == "del" and f"{table}|{dst}" not in have:
             raise ValueError(f"VRF {table} 里没有静态路由 {dst}")

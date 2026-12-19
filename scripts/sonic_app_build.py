@@ -1123,21 +1123,11 @@ class AppBuildManager:
     def _record_history(self, app_id: str, entry: dict):
         hist_path = self.state_root / app_id / "history.jsonl"
         hist_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with hist_path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        cmd_logger.append_history(hist_path, entry)
 
     def read_history(self, app_id: str = "iccpd", limit: int = 15) -> list[dict]:
         hist_path = self.state_root / app_id / "history.jsonl"
-        if not hist_path.is_file():
-            return []
-        lines = hist_path.read_text(encoding="utf-8", errors="replace").splitlines()[-limit:]
-        out = []
-        for ln in reversed(lines):
-            try:
-                out.append(json.loads(ln))
-            except ValueError:
-                pass
-        return out
+        return cmd_logger.recent_history(hist_path, limit)
 
     def status(self, app_id: str = "iccpd", include_targets: bool = True, include_images: bool = True) -> dict:
         spec = APPS.get(app_id) or APPS["iccpd"]
@@ -1334,6 +1324,8 @@ class AppBuildManager:
             assert proc.stdout is not None
             for line in proc.stdout:
                 collected.append(line)
+                if len(collected) > 3000:
+                    del collected[500:1500]
                 emit(line.rstrip("\r\n"))
             rc = proc.wait(timeout=1800)
             duration = round(time.monotonic() - t0, 2)
@@ -1429,6 +1421,8 @@ class AppBuildManager:
             assert proc.stdout is not None
             for line in proc.stdout:
                 collected.append(line)
+                if len(collected) > 3000:
+                    del collected[500:1500]
                 emit(line.rstrip("\r\n"))
             rc = proc.wait(timeout=1800)
             duration = round(time.monotonic() - t0, 2)

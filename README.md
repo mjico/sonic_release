@@ -23,17 +23,14 @@ sudo bash start-workbench.sh
 - 查看状态：`sudo bash start-workbench.sh --status`。停止：`sudo bash stop-workbench.sh`。启停脚本会管理系统服务和端口，请先确认端口未被其他程序使用。
 - 若克隆到 Windows 盘，安装后也可双击 `start-workbench.bat` / `stop-workbench.bat`（默认发行版 `Ubuntu-24.04`、端口 `8765`）。自定义环境可复制 `lab.env.example` 为 `lab.env`，修改后用 Linux 命令启停。
 
-## 实验与测试
+## 实验与测试（画布下方 4 组 13 页签）
 
-| 页签 | 操作 |
-|---|---|
-| 1–2 | 创建节点和 veth 连线。SONiC 节点先接线再启动，新增接口后按提示保存并重启。 |
-| 3–5 | 配置地址、路由、ECMP、LACP、网桥、VLAN，观察 MAC 学习。 |
-| 6–9 | 使用 FRR 配置 OSPF/BGP，设置 VXLAN、VRF 和策略路由，执行 Ping，查看控制台与命令日志。 |
-| 10 | 实验 C：验证双 Leaf 的 ICCP、双归聚合和 BGP；故障演练可能中断转发。 |
-| 11 | 双 VS 四链路 LLDP：核对邻居、端口、TLV 与收发计数。 |
-| 12 | 查看源码差异、保存补丁、编译组件、部署回退和打包镜像。 |
-| 13 | 先运行适用的只读检查，再按需运行主动探测或完整回归，导出 HTML / JSON。 |
+| 分组 | 页签 | 操作 |
+|---|---|---|
+| 一 · L1 拓扑底座 | 1–2 | 创建 `netns` 或 `sonic-vs` / `Linux` 容器节点、拉 `veth` 连线。SONiC 节点先接线再启动，新增接口后按提示保存并重启。 |
+| 二 · L2 二层交换与双活 | 3–6 | 组装 LACP 聚合口 / 网桥、配置 VLAN 并观察 MAC 学习；验证双 VS 四链路 LLDP（第 5 页签）与双 Leaf M-LAG 双活 / 故障演练（第 6 页签）。 |
+| 三 · L3 三层路由与隧道 | 7–9 | 配置地址、静态路由与 ECMP，使用 FRR 配置 OSPF/BGP，设置静态 ARP、VXLAN、VRF 与策略路由。 |
+| 四 · 诊断、研发与测试 | 10–13 | 执行 Ping 探测（第 10 页签），在控制台执行命令并按高频关键词过滤日志（第 11 页签，支持 `CMD_LOG_MAX_MB` 自动轮转与 `CMD_LOG_ENTRY_KB` 超长截断），查看源码差异、编译部署组件与打包镜像（第 12 页签），在自动化测试中心运行只读检查、主动探测或完整回归并导出 HTML / JSON（第 13 页签）。 |
 
 实验 A 在 Linux 上验证双链路 LACP。实验 B 通过 SONiC PortChannel 和 VLAN 验证双归发流。接口监控支持多流统计、协议解码和 pcap 导出。**完整回归会拆除并重建拓扑**，不能恢复进程内状态、临时修改或历史计数器，请单独检查恢复结果。
 

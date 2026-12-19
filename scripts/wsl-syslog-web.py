@@ -238,8 +238,7 @@ class MclagJobManager:
             pass
         tail = ""
         try:
-            with open(self.log_path, "r", encoding="utf-8", errors="replace") as f:
-                tail = "".join(f.readlines()[-30:])
+            tail = "".join(cmd_logger.tail_lines(self.log_path, 30))
         except OSError:
             pass
         return {"kind": kind, "running": running, "started_at": started, "exit_code": exit_code,
@@ -704,7 +703,7 @@ def run_template_init(template_id: str, clear_first: bool = False, current_ui_st
 
     if template_id == "lab_c":
         res = mclag_lab_action("setup")
-        res["cmds"] = ["# M-LAG 双活搭建：第 10 页签查看进度与验证结果"]
+        res["cmds"] = ["# M-LAG 双活搭建：在「M-LAG 双活实验」页签查看进度与验证结果"]
     elif template_id == "lab_b_vs":
         res = build_lab_b()
     elif template_id == "lab_a":
@@ -775,9 +774,8 @@ def read_local_lines(include_rotated: bool, max_scan: int = 25000) -> list[str]:
         if p and os.path.exists(p):
             found_file = True
             try:
-                with open(p, "r", encoding="utf-8", errors="replace") as f:
-                    lines.extend(f.readlines())
-            except PermissionError:
+                lines.extend(cmd_logger.tail_lines(p, max_scan, 8 * 1024 * 1024))
+            except OSError:
                 pass
     if not found_file:
         # 原生 Linux 若未装 rsyslog，自动回退通过 journalctl 读取系统日志
@@ -834,11 +832,10 @@ def read_node_lines(name: str, include_rotated: bool) -> tuple[list[str], str]:
     if os.path.exists(frr_log):
         host = os.uname().nodename
         try:
-            with open(frr_log, "r", encoding="utf-8", errors="replace") as f:
-                for raw in f.readlines()[-5000:]:
-                    m = _FRR_LOG_TS_RE.match(raw.rstrip("\n"))
-                    if m:
-                        lines.append(f"{m.group(1)}-{m.group(2)}-{m.group(3)}T{m.group(4)} {host} frr-{name}: {m.group(5)}")
+            for raw in cmd_logger.tail_lines(frr_log, 5000):
+                m = _FRR_LOG_TS_RE.match(raw.rstrip("\n"))
+                if m:
+                    lines.append(f"{m.group(1)}-{m.group(2)}-{m.group(3)}T{m.group(4)} {host} frr-{name}: {m.group(5)}")
         except OSError as e:
             warning = f"读取 {frr_log} 失败: {e}"
     lines.sort(key=lambda ln: ln[:26] if ln[:4].isdigit() else "")
@@ -957,7 +954,17 @@ INDEX_HTML = r"""<!DOCTYPE html>
     .topo-iface-row { cursor: pointer; }
     .topo-iface-row:hover rect.if-bg { fill: #e8f1fe !important; stroke: #1f6feb !important; }
     .builder-wrap { margin-top: 10px; border-top: 1px solid var(--border); padding-top: 10px; }
-    .btabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+    .btabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; align-items: stretch; }
+    .btab-group { flex: 1 1 auto; background: #f8fafc; border: 1px solid #dbe4f0; border-left: 3.5px solid #94a3b8; border-radius: 8px; padding: 6px 9px; display: flex; flex-direction: column; gap: 5px; transition: border-color .15s, background .15s, box-shadow .15s; }
+    .btab-group[data-bgroup="l1"] { border-left-color: #0284c7; }
+    .btab-group[data-bgroup="l2"] { border-left-color: #0d9488; }
+    .btab-group[data-bgroup="l3"] { border-left-color: #2563eb; }
+    .btab-group[data-bgroup="ops"] { border-left-color: #7c3aed; }
+    .btab-group.has-active { background: #f0f7ff; border-color: #93c5fd; box-shadow: 0 1px 4px rgba(15, 23, 42, 0.06); }
+    .btab-group-title { font-size: 11px; font-weight: 700; color: #475569; letter-spacing: 0.02em; display: flex; align-items: center; gap: 5px; user-select: none; }
+    .btab-group.has-active .btab-group-title { color: var(--navy); }
+    .btab-group-btns { display: flex; flex-wrap: wrap; gap: 5px; }
+    .btabs button { padding: 4px 9px; font-size: 12px; }
     .btabs button.active { background: var(--navy); border-color: var(--navy); color: #fff; }
     .btab-pane { display: none; background: #f8fafc; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
     .btab-pane.active { display: block; }
@@ -1248,20 +1255,40 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
       <div class="builder-wrap" id="builderWrap">
         <div class="btabs" id="builderTabs">
-          <button data-btab="ns" class="active">1. 节点 (Namespace)</button>
-          <button data-btab="veth">2. 连线 (veth) 与删口</button>
-          <button data-btab="ip">3. 🌐 IP 地址 / 静态路由 / ECMP</button>
-          <button data-btab="lag">4. 组装 LACP LAG / 网桥</button>
-          <button data-btab="vlan">5. 二层 VLAN 与 MAC 表</button>
-          <button data-btab="routing">6. 🧭 OSPF / BGP 动态路由</button>
-          <button data-btab="ipadv">7. 🧰 高阶 ip 工具箱 (ARP/隧道/VRF/策略)</button>
-          <button data-btab="ping">8. 🏓 Ping 测试</button>
-          <button data-btab="cmdlog">9. 📜 控制台与命令日志</button>
-          <button data-btab="mclag">10. 🔗 M-LAG 双活 (sonic-vs)</button>
-          <button data-btab="lldp">11. LLDP 邻居与 TLV</button>
-          <button data-btab="build">🔧 编译与版本管理</button>
-          <!-- 新功能页签放在此处；测试中心始终排在最后。 -->
-          <button data-btab="tests">自动化测试中心</button>
+          <div class="btab-group has-active" data-bgroup="l1">
+            <div class="btab-group-title">一 · L1 拓扑底座（节点与连线）</div>
+            <div class="btab-group-btns">
+              <button data-btab="ns" class="active">1. 📦 节点管理 (netns / 容器)</button>
+              <button data-btab="veth">2. 🔌 连线管理 (veth / 端口)</button>
+            </div>
+          </div>
+          <div class="btab-group" data-bgroup="l2">
+            <div class="btab-group-title">二 · L2 二层交换与双活协议</div>
+            <div class="btab-group-btns">
+              <button data-btab="lag">3. 🔗 链路聚合与网桥 (LAG / Bridge)</button>
+              <button data-btab="vlan">4. 🏷️ 二层 VLAN 与 MAC 表</button>
+              <button data-btab="lldp">5. 🛰️ LLDP 邻居与 TLV</button>
+              <button data-btab="mclag">6. 🛡️ M-LAG 双活实验 (sonic-vs)</button>
+            </div>
+          </div>
+          <div class="btab-group" data-bgroup="l3">
+            <div class="btab-group-title">三 · L3 三层路由与隧道 Overlay</div>
+            <div class="btab-group-btns">
+              <button data-btab="ip">7. 🌐 IP 地址 / 静态路由 / ECMP</button>
+              <button data-btab="routing">8. 🧭 OSPF / BGP 动态路由</button>
+              <button data-btab="ipadv">9. 🧰 高阶网络工具 (ARP / VXLAN / VRF / 策略)</button>
+            </div>
+          </div>
+          <div class="btab-group" data-bgroup="ops">
+            <div class="btab-group-title">四 · 诊断、研发与自动化测试</div>
+            <div class="btab-group-btns">
+              <button data-btab="ping">10. 🏓 Ping 连通性测试</button>
+              <button data-btab="cmdlog">11. 📜 控制台与命令日志</button>
+              <button data-btab="build">12. 🔧 编译与版本管理</button>
+              <!-- 新功能页签按所属分层放入对应分组；测试中心始终排在最后一组末尾。 -->
+              <button data-btab="tests">13. 🧪 自动化测试中心</button>
+            </div>
+          </div>
         </div>
 
         <!--TEST_PANEL-->
@@ -1430,7 +1457,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
           <div style="background:#f0fdf9;border:1px solid #96f2d7;border-radius:7px;padding:8px 10px;">
             <div class="row" style="justify-content:space-between;margin-bottom:6px;">
               <span style="font-size:12.5px;font-weight:700;color:#0e7c66;">② 添加三层静态路由 / 默认网关 (default) / ECMP 多路径路由</span>
-              <span style="font-size:11.5px;color:#5c6b7a;">提示：中间路由器节点需开启三层转发（可在 Tab 7 开启，或勾选下方自动开启转发）</span>
+              <span style="font-size:11.5px;color:#5c6b7a;">提示：中间路由器节点需开启三层转发（可在「高阶网络工具」页签开启，或勾选下方自动开启转发）</span>
             </div>
             <div class="row">
               <label>目标节点：</label>
@@ -1442,7 +1469,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
               <input type="text" id="rtViaInput" placeholder="单网关如 10.0.1.254；多路径用逗号隔开" style="width:225px;font-family:Consolas,monospace;">
               <label>出接口(可选)：</label>
               <select id="rtDevSel" style="min-width:110px;"></select>
-              <label title="配合步骤 7 的 ip rule 策略路由使用，普通静态路由留空即可（默认写入 main 表）">路由表(可选)：</label>
+              <label title="配合「高阶网络工具」页签的 ip rule 策略路由使用，普通静态路由留空即可（默认写入 main 表）">路由表(可选)：</label>
               <input type="text" id="rtTableInput" placeholder="默认 main" style="width:74px;font-family:Consolas,monospace;">
               <label title="若是作为路由器转发跨网段流量，勾选后同时在该 netns 开启 sysctl net.ipv4.ip_forward=1"><input type="checkbox" id="rtEnableFwdChk"> 同时开转发</label>
               <button id="rtAddBtn" class="teal">+ 添加静态路由</button>
@@ -1643,7 +1670,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
             sonic 节点：没有 ASIC，三层转发与 ECMP 哈希就在容器内核里，上面两个开关直接生效。静态 ARP 写 CONFIG_DB NEIGH，只能挂在已配 IP 的三层口上。<br>
             VXLAN：「接口名」是 VTEP 名（一台交换机只有一个），「挂入网桥」填要映射的 VLAN（如 Vlan100），本端 VTEP IP 要先配在本机（如 Loopback0），对端 VTEP 写成头端复制表项，建出的隧道口叫 &lt;VTEP名&gt;-&lt;VLAN号&gt;。
             VRF 名以 Vrf 开头，Dummy 口用 LoopbackN；MAC 只能改在三层口（EthernetX / PortChannelN / VlanN）上。
-            策略路由的 table 填数字表号或 VRF 名，优先级默认 2000（SONiC 的 local 表规则在 1001）；第 3 页签路由表一栏填同一个表号即可配合使用。
+            策略路由的 table 填数字表号或 VRF 名，优先级默认 2000（SONiC 的 local 表规则在 1001）；在「IP 地址 / 静态路由」页签路由表一栏填同一个表号即可配合使用。
           </div>
 
           <!-- A. ARP 邻居表 (ip neigh) -->
@@ -1759,16 +1786,20 @@ INDEX_HTML = r"""<!DOCTYPE html>
             <button type="button" class="mini-btn cmd-quick-chip" data-scope-kind="sonic" data-cmd="show arp">show arp</button>
             <button type="button" class="mini-btn cmd-quick-chip" data-scope-kind="sonic" data-cmd="vtysh -c 'show ip bgp summary'">bgp summary</button>
           </div>
-          <div class="row" style="justify-content:space-between;margin-bottom:7px;background:#fff;border:1px solid #cbd5e1;border-radius:6px;padding:6px 10px;">
+          <div class="row" style="justify-content:space-between;margin-bottom:6px;background:#fff;border:1px solid #cbd5e1;border-radius:6px;padding:6px 10px;">
             <span id="cmdLogPathInfo" style="font-size:12px;font-family:Consolas,'Microsoft YaHei',monospace;color:#0b2545;">📄 日志文件加载中...</span>
             <span class="row">
-              <input type="text" id="cmdLogFilterInput" placeholder="🔍 过滤命令或输出关键字..." style="width:190px;padding:4px 8px;font-size:12px;font-family:Consolas,'Microsoft YaHei',monospace;">
+              <input type="search" id="cmdLogFilterInput" list="cmdLogSuggestions" aria-label="过滤命令或输出关键字" placeholder="🔍 搜索命令/分类/输出（点击右侧或下方提示词）..." style="width:265px;max-width:100%;padding:4px 8px;font-size:12px;font-family:Consolas,'Microsoft YaHei',monospace;">
+              <datalist id="cmdLogSuggestions"></datalist>
               <label title="仅显示返回码非 0 的异常命令"><input type="checkbox" id="cmdLogOnlyErrChk"> 仅看报错</label>
               <label title="开启后连每秒后台状态轮询命令 (ip -j link/addr) 也一并写入 log 文件"><input type="checkbox" id="cmdLogPollChk"> 记录后台轮询</label>
               <button type="button" id="cmdLogRefreshBtn" class="mini-btn">🔄 刷新</button>
               <button type="button" id="cmdLogDownloadBtn" class="mini-btn" style="background:#eff6ff;color:#1d4ed8;border-color:#93c5fd;font-weight:700;">⬇️ 下载 .log 文件</button>
               <button type="button" id="cmdLogClearBtn" class="mini-btn danger">🧹 清空日志</button>
             </span>
+          </div>
+          <div id="cmdLogHints" style="display:flex;flex-wrap:wrap;gap:5px;align-items:center;font-size:11.5px;color:#475569;margin-bottom:7px;padding:4px 8px;background:#f8fafc;border:1px dashed #cbd5e1;border-radius:6px;">
+            <span style="font-weight:600;color:#0b2545;">💡 搜索关键词提示（点击筛选，不执行命令）：</span>
           </div>
           <div id="cmdLogListBox" style="background:#0d1b2a;color:#e2e8f0;border-radius:8px;padding:8px 10px;max-height:340px;overflow-y:auto;font-family:Consolas,'Microsoft YaHei',monospace;font-size:12px;line-height:1.45;">
             <div style="color:#94a3b8;text-align:center;padding:18px;">点击上方「🔄 刷新」或执行任意拓扑操作即可查看命令与输出记录</div>
@@ -2772,11 +2803,11 @@ INDEX_HTML = r"""<!DOCTYPE html>
     activateBuilderTab("mclag");
     const deadline = Date.now() + 420000;
     while (job.running) {
-      if (Date.now() > deadline) throw new Error("等待超时，请到第 10 页签确认后台进度，勿重复搭建");
-      templateStatus(`M-LAG 正在搭建，已记录 ${(job.steps || []).length} 个步骤，详见第 10 页签。`);
+      if (Date.now() > deadline) throw new Error("等待超时，请到「M-LAG 双活实验」页签确认后台进度，勿重复搭建");
+      templateStatus(`M-LAG 正在搭建，已记录 ${(job.steps || []).length} 个步骤，详见「M-LAG 双活实验」页签。`);
       await new Promise(resolve => setTimeout(resolve, 2000));
       const st = await (await fetch("/api/mclag/status")).json();
-      if (!st.job || st.job.started_at !== job.started_at) throw new Error("任务已变更，请查看第 10 页签");
+      if (!st.job || st.job.started_at !== job.started_at) throw new Error("任务已变更，请查看「M-LAG 双活实验」页签");
       job = st.job;
     }
     await mlRefresh(true);
@@ -2824,13 +2855,13 @@ INDEX_HTML = r"""<!DOCTYPE html>
       await fetchTopology();
       if (spec || !res.ui_state?.viewTransform) fitTopoToView(true);
       const tip = key === "lab_b_vs" ? " 双端 LACP 各选中两口，VLAN 20 已互通。可从 srv3 经 bond0 向 srv2 发流。" :
-        res.job ? " 第 10 页签可查看双活状态、探测和故障场景。" : "";
+        res.job ? " 可在「M-LAG 双活实验」页签查看双活状态、探测和故障场景。" : "";
       templateStatus(`✓ 《${title}》已就绪。${tip}`);
       showCmdEcho(`已搭建《${title}》`, res.cmds || res.output);
       lastLogSig = "";
       fetchLogs(true);
     } catch (err) {
-      templateStatus(`《${title}》失败：${err.message}（第 9 页签查看命令日志）`, true);
+      templateStatus(`《${title}》失败：${err.message}（可在「控制台与命令日志」页签查看命令日志）`, true);
       showTopoError(`搭建《${title}》失败`, err.message);
       await refreshSavedTemplates();
       await fetchTopology();
@@ -4227,10 +4258,17 @@ INDEX_HTML = r"""<!DOCTYPE html>
     }
   };
 
+  function syncBuilderTabGroups() {
+    document.querySelectorAll("#builderTabs .btab-group").forEach(g => {
+      g.classList.toggle("has-active", !!g.querySelector("button[data-btab].active"));
+    });
+  }
+
   function activateBuilderTab(tabId) {
     document.getElementById("builderWrap").style.display = "block";
     document.getElementById("toggleBuilderBtn").classList.add("active");
     document.querySelectorAll("#builderTabs button").forEach(b => b.classList.toggle("active", b.dataset.btab === tabId));
+    syncBuilderTabGroups();
     document.querySelectorAll(".btab-pane").forEach(p => p.classList.toggle("active", p.id === "btab-" + tabId));
     if (tabId === "vlan") loadL2Tables();
     else if (tabId === "routing") loadFrrStatus();
@@ -4243,10 +4281,13 @@ INDEX_HTML = r"""<!DOCTYPE html>
   }
 
   const builderTabs = document.getElementById("builderTabs");
-  builderTabs.append(builderTabs.querySelector('[data-btab="tests"]'));
+  const lastTabBucket = builderTabs.querySelector(".btab-group:last-child .btab-group-btns") || builderTabs;
+  const testsTabBtn = builderTabs.querySelector('[data-btab="tests"]');
+  if (testsTabBtn) lastTabBucket.append(testsTabBtn);
   builderTabs.querySelectorAll("button[data-btab]").forEach((button, index) => {
     button.textContent = `${index + 1}. ${button.textContent.replace(/^\d+\.\s*/, "")}`;
   });
+  syncBuilderTabGroups();
   builderTabs.addEventListener("click", e => {
     const btn = e.target.closest("button[data-btab]");
     if (btn) activateBuilderTab(btn.dataset.btab);
@@ -5386,20 +5427,40 @@ INDEX_HTML = r"""<!DOCTYPE html>
   });
 
   // ==================== Tab 9: 交互式控制台与命令持久化日志 ====================
+  let cmdLogRequest = 0;
+  function syncCmdLogHintActive() {
+    const cur = (document.getElementById("cmdLogFilterInput")?.value || "").trim().toLowerCase();
+    document.querySelectorAll("#cmdLogHints button[data-kw]").forEach(btn => {
+      const kw = (btn.dataset.kw || "").toLowerCase();
+      const active = kw ? cur === kw : !cur;
+      btn.style.background = active ? "#1e3a5f" : "";
+      btn.style.color = active ? "#fde68a" : "";
+      btn.style.borderColor = active ? "#3b82f6" : "";
+    });
+  }
+
   async function loadCmdLogEntries() {
+    const request = ++cmdLogRequest;
     const box = document.getElementById("cmdLogListBox");
     const infoEl = document.getElementById("cmdLogPathInfo");
     if (!box || !infoEl) return;
+    syncCmdLogHintActive();
     const kw = (document.getElementById("cmdLogFilterInput")?.value || "").trim();
     const onlyErr = !!document.getElementById("cmdLogOnlyErrChk")?.checked;
     try {
       const qs = new URLSearchParams({ limit: "200", q: kw, only_err: onlyErr ? "1" : "0" });
       const resp = await fetch("/api/cmdlog?" + qs.toString());
       const data = await resp.json();
-      if (!data.ok) return;
+      if (!data.ok || request !== cmdLogRequest) return;
 
       const kb = ((data.size_bytes || 0) / 1024).toFixed(1);
-      infoEl.innerHTML = `📄 <b>持久化日志文件：</b><span style="color:#1d4ed8;">${escHtml(data.path || "")}</span> <span style="color:#64748b;">(${kb} KB · 匹配 ${data.total_matched || 0} 条，显示最新 ${(data.items || []).length} 条)</span>`;
+      const maxMb = Math.round((data.max_bytes || 20971520) / 1048576);
+      const entryKb = Math.round((data.entry_budget_bytes || 262144) / 1024);
+      const rotNote = data.rotated_bytes
+        ? `已轮转 .1 (${(data.rotated_bytes / 1024).toFixed(1)} KB)`
+        : `上限 ${maxMb} MB 自动轮转 .1`;
+      const scopeNote = data.partial ? "检索末尾 2 MB" : "全文件检索";
+      infoEl.innerHTML = `📄 <b>持久化日志：</b><span style="color:#1d4ed8;">${escHtml(data.path || "")}</span> <span style="color:#64748b;">(${kb} KB · ${rotNote} · 单条上限 ${entryKb} KB · ${scopeNote} · 匹配 ${data.total_matched || 0} 条，显示最新 ${(data.items || []).length} 条)</span>`;
       const pollChk = document.getElementById("cmdLogPollChk");
       if (pollChk) pollChk.checked = !!data.log_polling;
 
@@ -5488,7 +5549,46 @@ INDEX_HTML = r"""<!DOCTYPE html>
     });
   });
   document.getElementById("cmdLogRefreshBtn").addEventListener("click", loadCmdLogEntries);
-  document.getElementById("cmdLogFilterInput").addEventListener("input", () => loadCmdLogEntries());
+  const cmdLogFilter = document.getElementById("cmdLogFilterInput");
+  let cmdLogTimer;
+  cmdLogFilter.addEventListener("input", () => {
+    ++cmdLogRequest;
+    syncCmdLogHintActive();
+    clearTimeout(cmdLogTimer);
+    cmdLogTimer = setTimeout(loadCmdLogEntries, 250);
+  });
+  for (const [word, hint] of [
+    ["docker exec", "容器内执行的命令"],
+    ["SONIC_CFG", "SONiC 配置下发记录"],
+    ["config portchannel", "LACP 聚合口配置"],
+    ["config vlan", "VLAN 配置"],
+    ["sonic-cfggen", "JSON 批量写库 / 查询"],
+    ["sonic-db-cli", "SONiC 数据库读写"],
+    ["redis-cli", "底层 Redis 查询"],
+    ["vtysh", "FRR BGP / OSPF 路由"],
+    ["lldpcli", "LLDP 邻居与定时器"],
+    ["teamdctl", "LACP 状态查询"],
+    ["ip netns", "Linux 命名空间命令"],
+    ["MCLAG", "M-LAG 双活实验操作"],
+    ["APP_BUILD", "组件编译与热更"],
+    ["IMAGE_BUILD", "VS 镜像打包"],
+    ["", "✖ 全部（清除筛选）"],
+  ]) {
+    if (word) document.getElementById("cmdLogSuggestions")?.append(new Option(hint, word));
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "mini-btn";
+    btn.dataset.kw = word;
+    btn.textContent = word || hint;
+    btn.title = `${hint}${word ? `（过滤关键字: ${word}）` : ""}`;
+    btn.addEventListener("click", () => {
+      clearTimeout(cmdLogTimer);
+      cmdLogFilter.value = word;
+      loadCmdLogEntries();
+    });
+    document.getElementById("cmdLogHints")?.append(btn);
+  }
+  syncCmdLogHintActive();
   document.getElementById("cmdLogOnlyErrChk").addEventListener("change", loadCmdLogEntries);
   document.getElementById("cmdLogPollChk").addEventListener("change", async (e) => {
     try {
@@ -5502,7 +5602,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     window.location.href = "/api/cmdlog/download?t=" + Date.now();
   });
   document.getElementById("cmdLogClearBtn").addEventListener("click", async () => {
-    if (!confirm("确定清空 console-commands.log 中的历史命令记录吗？")) return;
+    if (!confirm("确定清空当前 console-commands.log 吗？（不会删除 .1 轮转备份）")) return;
     try {
       await postJson("/api/cmdlog/clear", {});
       await loadCmdLogEntries();
@@ -5718,7 +5818,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
             return `<span class="route-tag" style="border-color:#b197fc;"><b>table ${escHtml(r.table)}</b>${vrf}: ${escHtml(r.dst)}` +
               `${r.via ? ' via ' + escHtml(r.via) : ''}${r.dev ? ' dev ' + escHtml(r.dev) : ''} <span style="color:#94a3b8;">[${escHtml(r.proto || '-')}]</span>${del}</span>`;
           }).join(" ")
-        : `<span style="color:#94a3b8;">无（第 3 页签「路由表」一栏填表号或 VRF 名即可写入）</span>`;
+        : `<span style="color:#94a3b8;">无（在「IP 地址 / 静态路由」页签「路由表」一栏填表号或 VRF 名即可写入）</span>`;
 
       box.innerHTML =
         `<div style="width:100%;margin-bottom:4px;"><span style="color:#0b2545;font-weight:600;">ARP 邻居表 (ip neigh)：</span> ${arpHtml}</div>` +
@@ -6020,7 +6120,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     const grpSel = document.getElementById("topoGroupSel");
     const grpVal = grpSel.value;
     let onlyNodes = null;
-    let msg = "确定要【一键清空全部实验拓扑】吗？\n\n• 将停止发流并清理所有自定义 netns 节点、veth、LAG 与 FRR 进程\n• 若已搭建 M-LAG 实验（第 10 页签），会一并拆除 Leaf1 / Leaf2 容器\n• 不会影响 WSL 本机 eth0/docker0 及其它 Docker 容器\n• 系统会在清空前自动保存一份「[自动备份] 上次清空前快照」，随时可一键恢复！";
+    let msg = "确定要【一键清空全部实验拓扑】吗？\n\n• 将停止发流并清理所有自定义 netns 节点、veth、LAG 与 FRR 进程\n• 若已搭建 M-LAG 实验（「M-LAG 双活实验」页签），会一并拆除 Leaf1 / Leaf2 容器\n• 不会影响 WSL 本机 eth0/docker0 及其它 Docker 容器\n• 系统会在清空前自动保存一份「[自动备份] 上次清空前快照」，随时可一键恢复！";
     if (grpVal && grpVal !== "all") {
       const grpTxt = grpSel.options[grpSel.selectedIndex] ? grpSel.options[grpSel.selectedIndex].textContent : grpVal;
       const onlyCurrent = confirm(`当前你选中了分组「${grpTxt}」。\n\n点击【确定】仅清空该分组节点（保留其它拓扑组）；\n点击【取消】放弃本次操作（如需清空全部，请先把拓扑分组切回“全部拓扑”）。`);
@@ -6577,7 +6677,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       await postJson("/api/mclag/lab", { action });
       mlJobHidden = 0;
       showCmdEcho(`M-LAG 实验：${ML_JOB_NAMES[action]}（后台执行）`,
-        `# python3 scripts/mclag_vs_lab.py ${action}\n# 进度见第 10 页签上方，执行的命令写入第 9 页签日志`);
+        `# python3 scripts/mclag_vs_lab.py ${action}\n# 进度见「M-LAG 双活实验」页签上方，执行的命令写入「控制台与命令日志」页签`);
     } catch (err) {
       showTopoError(`M-LAG ${ML_JOB_NAMES[action]}失败`, err.message);
     }
@@ -6638,7 +6738,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     try {
       const res = await postJson("/api/mclag/scenario", { id: sid, restore });
       showCmdEcho(`M-LAG 场景：${restore ? "恢复" : "触发"}「${sc.title}」` + (res.job ? "（后台执行）" : ""),
-        res.job ? `# python3 scripts/mclag_vs_lab.py scenario ${sid} --restore\n# 进度见第 10 页签上方` : (res.cmds || []));
+        res.job ? `# python3 scripts/mclag_vs_lab.py scenario ${sid} --restore\n# 进度见「M-LAG 双活实验」页签上方` : (res.cmds || []));
     } catch (err) {
       showTopoError("M-LAG 场景执行失败", err.message);
     }
@@ -6649,7 +6749,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
   document.getElementById("mlProbeStartBtn").addEventListener("click", async () => {
     try {
       const res = await postJson("/api/mclag/probe", { action: "start", pps: Number(document.getElementById("mlPpsInput").value) || 200 });
-      showCmdEcho("M-LAG 打流已开始", `# 6 条流 × ${res.subflows} 个子流，每条 ${res.pps} pps（traffic-gen.py --seq，命令写入第 9 页签日志）`);
+      showCmdEcho("M-LAG 打流已开始", `# 6 条流 × ${res.subflows} 个子流，每条 ${res.pps} pps（traffic-gen.py --seq，命令写入「控制台与命令日志」页签）`);
     } catch (err) {
       showTopoError("开始打流失败", err.message);
     }

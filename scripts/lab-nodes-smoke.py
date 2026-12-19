@@ -5,7 +5,7 @@ basic（默认）：建 sonic-vs 交换机 ts1、Linux 主机 th1、netns tn1 �
 IP / VLAN+SVI / 静态路由 / 热插线保存重启 / PortChannel↔teamd / BGP / OSPF → 控制台 / 二层表 / 抓包 / 打流 / 日志 →
 模板保存、清空、再加载 → 清理。
 mclag：建两台 sonic tm1 / tm2、双归 Linux 服务器 tms、单归 netns tmo → 成员口 / peer-link / keepalive / VLAN 100 →
-第 4 页签 M-LAG 卡片下发 → 会话、LACP 双归、跨 peer-link 转发、成员口断开再插回 → 模板保存、清空、再加载 → 清理。
+「链路聚合与网桥」页签 M-LAG 卡片下发 → 会话、LACP 双归、跨 peer-link 转发、成员口断开再插回 → 模板保存、清空、再加载 → 清理。
 adv：sonic ta1 + netns tan（Linux VTEP）/ tah1 / tah2 → 网桥建成 Vlan100、VXLAN 与 Linux VTEP 互通、改 MAC、静态 ARP、
 sysctl、策略路由 + 自定义表、VRF 静态路由、停止 / 启动 FRR、改名写成描述、swss 热重启（持续 ping）→
 模板保存、清空、再加载 → 停容器删 netns 模拟 WSL 重启，按自动快照一键恢复 → 清理。
@@ -602,7 +602,7 @@ def a_neigh():
     if not wait_for(lambda: "PERMANENT" in kern() and appl() == "1", 20, 1):
         raise StepFail(f"内核：{kern().strip()}；APPL_DB exists={appl()}")
     if not any(n["ip"] == "10.82.0.99" and n["state"] == "PERMANENT" for n in ip_adv(DA)["neighs"]):
-        raise StepFail("第 7 页签 ARP 表里没有这条静态邻居")
+        raise StepFail("高阶网络工具页签 ARP 表里没有这条静态邻居")
     must(api("/api/topo/neigh", {"scope": DA, "action": "del", "ip": "10.82.0.99", "dev": "eth1"}), "删除")
     if not wait_for(lambda: "02:00:00:82:00:99" not in kern(), 15, 1):
         raise StepFail(f"删除后内核里还在：{kern().strip()}")
@@ -644,7 +644,7 @@ def a_pbr():
     adv = ip_adv(DA)
     mine = [x for x in adv["rules"] if x["priority"] == 2000]
     if not mine or mine[0]["src"] != "10.82.100.0/24" or mine[0]["core"]:
-        raise StepFail(f"第 7 页签规则显示不对：{mine}")
+        raise StepFail(f"高阶网络工具页签规则显示不对：{mine}")
     if not [x for x in adv["table_routes"] if x["table"] == "100" and x["dst"] == "10.82.200.0/24"]:
         raise StepFail(f"非 main 表路由里没有 table 100：{adv['table_routes']}")
     bad = api("/api/topo/rule", {"scope": DA, "action": "add", "src": "10.9.9.0/24", "table": "100", "priority": 1001})
@@ -653,7 +653,7 @@ def a_pbr():
     return "系统规则 " + ",".join(str(x["priority"]) for x in adv["rules"] if x["core"])
 
 
-@step("高级：VRF 静态路由（VrfT 绑 Loopback1，第 3 页签路由表填 VRF 名 → STATIC_ROUTE VrfT|…）")
+@step("高级：VRF 静态路由（VrfT 绑 Loopback1，「IP 地址 / 静态路由」页签路由表填 VRF 名 → STATIC_ROUTE VrfT|…）")
 def a_vrf_route():
     must(api("/api/topo/adv-link", {"scope": DA, "kind": "dummy", "ifname": "Loopback1"}), "Loopback1")
     must(api("/api/topo/adv-link", {"scope": DA, "kind": "vrf", "ifname": "VrfT", "bind_if": "Loopback1"}), "VrfT 绑 Loopback1")

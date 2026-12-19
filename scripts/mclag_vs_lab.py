@@ -247,24 +247,14 @@ def _ensure_state_dir():
 
 def _log_event(kind: str, msg: str):
     _ensure_state_dir()
-    with open(os.path.join(STATE_DIR, "events.jsonl"), "a", encoding="utf-8") as f:
-        f.write(json.dumps({"ts": time.time(), "kind": kind, "msg": msg}, ensure_ascii=False) + "\n")
+    cmd_logger.append_history(os.path.join(STATE_DIR, "events.jsonl"),
+                              {"ts": time.time(), "kind": kind, "msg": msg})
     topo.emit_topo_log(f">>> [M-LAG实验] {msg}")
 
 
 def read_events(limit: int = 40) -> list[dict]:
     path = os.path.join(STATE_DIR, "events.jsonl")
-    if not os.path.isfile(path):
-        return []
-    with open(path, "r", encoding="utf-8", errors="replace") as f:
-        lines = f.readlines()[-limit:]
-    out = []
-    for ln in lines:
-        try:
-            out.append(json.loads(ln))
-        except ValueError:
-            pass
-    return out
+    return cmd_logger.recent_history(path, limit)[::-1]
 
 
 class Progress:

@@ -78,7 +78,7 @@
   <div class="toc">
     <a href="#sec-install">1. 一键安装与启动</a>
     <a href="#sec-presets">2. 三大内置拓扑一键体验</a>
-    <a href="#sec-builder">3. 自定义搭建 13 个页签</a>
+    <a href="#sec-builder">3. 自定义搭建（4 组 13 页签）</a>
     <a href="#sec-traffic-pcap">4. 发流压测与在线抓包拆解</a>
     <a href="#sec-templates">5. 模板保存导出与回退保护</a>
     <a href="#sec-faq">6. 常见问题排坑 (FAQ)</a>
@@ -108,7 +108,7 @@ sudo bash stop-workbench.sh</code></pre>
 
   <section id="sec-presets">
     <h2>2. 内置实验拓扑一键体验</h2>
-    <p>顶部「实验模板」选中实验后点「搭建 / 恢复」。除下列三种拓扑外，实验 B 创建 SONiC PortChannel 和 VLAN 20 打流路径，实验 C 创建双 Leaf 双活环境并打开第 10 页签。</p>
+    <p>顶部「实验模板」选中实验后点「搭建 / 恢复」。除下列三种拓扑外，实验 B 创建 SONiC PortChannel 和 VLAN 20 打流路径，实验 C 创建双 Leaf 双活环境并打开第 6 页签「M-LAG 双活实验」。</p>
     <div class="grid-3">
       <div class="preset-card">
         <h4>🚇 数据中心 VXLAN (2-Spine × 3-Leaf × 3-Host)</h4>
@@ -126,22 +126,22 @@ sudo bash stop-workbench.sh</code></pre>
   </section>
 
   <section id="sec-builder">
-    <h2>3. 在线自定义网络搭建（13 个功能页签）</h2>
+    <h2>3. 在线自定义网络搭建（4 组 13 个功能页签）</h2>
     <table>
-      <tr><th style="width:210px;">工具栏页签</th><th>核心用途与操作要点</th></tr>
-      <tr><td><strong>1. 节点 (Namespace)</strong></td><td>创建、重命名或删除独立的虚拟路由器/交换机/主机节点（<code>ip netns</code>）；顶部总览表可一键跳转配路由或删空节点。</td></tr>
-      <tr><td><strong>2. 连线 (veth) 与删口</strong></td><td>在任意两个节点之间拉虚拟网线（自动防同名冲突），支持行内重命名网口与上下游依赖关系安全校验。</td></tr>
-      <tr><td><strong>3. IP / 静态路由 / ECMP</strong></td><td>分为两张独立卡片：① 给网口绑 IPv4/掩码；② 添加默认网关 <code>default</code>、普通静态路由或双下一跳 ECMP 路由（勾选「同时开转发」自动启用 <code>ip_forward=1</code>）。</td></tr>
-      <tr><td><strong>4. LACP LAG / 网桥</strong></td><td>一键拉起 <code>teamd</code> LACP 聚合口或 Linux 二层交换网桥（<code>bridge</code>），支持在总览表行内动态增删成员口。</td></tr>
-      <tr><td><strong>5. 二层 VLAN 与 MAC 表</strong></td><td>为网桥端口配置 <code>Access PVID</code> 或 <code>Trunk VIDs</code>，创建 802.1Q SVI 三层网关口，实时查看交换机动态学习的 MAC 地址转发表（FDB）。</td></tr>
-      <tr><td><strong>6. OSPF / BGP 动态路由</strong></td><td>按节点独立拉起 FRR 路由引擎，图形化宣告 OSPF 网段、建立 eBGP/iBGP 邻居，或直接在网页端运行原生 <code>vtysh</code> 交换机命令（如 <code>show ip route</code>）。</td></tr>
-      <tr><td><strong>7. 高阶 ip 工具箱</strong></td><td>绑定静态 ARP、创建 <strong>VXLAN 隧道</strong>（对端 VTEP 支持填单个或多个逗号分隔 IP）、创建 VRF 虚拟路由表、Dummy Loopback 口、修改 MTU/MAC、添加 <code>ip rule</code> 策略路由。</td></tr>
-      <tr><td><strong>8. Ping 测试</strong></td><td>任选源节点向目标 IP 发起 ICMP 探测，快速验证二/三层连通性、TTL 跳数变化与往返时延。</td></tr>
-      <tr><td><strong>9. 控制台与命令日志</strong></td><td>在任意命名空间或容器内执行命令，回看工作台执行过的全部命令、返回码与输出。</td></tr>
-      <tr><td><strong>10. M-LAG 双活 (sonic-vs)</strong></td><td>一键搭建两台 <code>docker-sonic-vs</code> Leaf（注入静态编译的 <code>iccpd</code>）、双归服务器与 FRR Spine；7 个故障场景配合序号打流统计丢包与中断时长，并排对比两台 Leaf 的 CONFIG_DB / APPL_DB / STATE_DB / ASIC_DB。需要 Docker、<code>docker-sonic-vs</code> 镜像和一次 <code>sudo bash scripts/build-iccpd.sh</code>，页签内「环境检查」会逐项提示。</td></tr>
-      <tr><td>11. LLDP</td><td>搭建双 VS 四链路模板，核对邻居、端口标识、TLV 和收发统计。</td></tr>
-      <tr><td>12. 编译与版本管理</td><td>准备源码和 SDK 后选择组件、检查差异、编译并备份部署。操作会重启进程，可能中断流量。</td></tr>
-      <tr><td>13. 自动化测试中心</td><td>先按协议运行只读检查。主动探测可能断链，完整回归会清空并重建拓扑。报告支持 HTML 和 JSON。</td></tr>
+      <tr><th style="width:230px;">分组 / 工具栏页签</th><th>核心用途与操作要点</th></tr>
+      <tr><td><strong>1. 📦 节点管理 (netns / 容器)</strong></td><td>L1 底座：创建、重命名或删除独立的 <code>ip netns</code>、<code>sonic-vs</code> 交换机或 <code>Linux</code> 主机容器节点。</td></tr>
+      <tr><td><strong>2. 🔌 连线管理 (veth / 端口)</strong></td><td>L1 底座：在任意两个节点之间拉虚拟网线（自动防同名冲突），支持行内重命名网口与上下游依赖关系安全校验。</td></tr>
+      <tr><td><strong>3. 🔗 链路聚合与网桥 (LAG / Bridge)</strong></td><td>L2 二层：一键拉起 <code>teamd</code> LACP 聚合口、Linux 二层交换网桥（<code>bridge</code>）或 SONiC PortChannel / M-LAG 卡片，支持行内动态增删成员口。</td></tr>
+      <tr><td><strong>4. 🏷️ 二层 VLAN 与 MAC 表</strong></td><td>L2 二层：为网桥端口配置 <code>Access PVID</code> 或 <code>Trunk VIDs</code>，创建 802.1Q SVI 三层网关口，实时查看交换机 FDB MAC 转发表。</td></tr>
+      <tr><td><strong>5. 🛰️ LLDP 邻居与 TLV</strong></td><td>L2 二层：搭建双 VS 四链路模板，配置原生 LLDP 服务，核对邻居、端口标识、TLV 和收发统计。</td></tr>
+      <tr><td><strong>6. 🛡️ M-LAG 双活实验 (sonic-vs)</strong></td><td>L2 二层：一键搭建两台 <code>docker-sonic-vs</code> Leaf（注入静态编译的 <code>iccpd</code>）、双归服务器与 FRR Spine；7 个故障场景配合序号打流统计丢包与中断时长，并排对比两台 Leaf 四库状态。</td></tr>
+      <tr><td><strong>7. 🌐 IP 地址 / 静态路由 / ECMP</strong></td><td>L3 三层：① 给网口绑 IPv4/掩码；② 添加默认网关 <code>default</code>、普通静态路由或多下一跳 ECMP 路由（勾选「同时开转发」自动启用 <code>ip_forward=1</code>）。</td></tr>
+      <tr><td><strong>8. 🧭 OSPF / BGP 动态路由</strong></td><td>L3 三层：按节点独立拉起 FRR 路由引擎，图形化宣告 OSPF 网段、建立 eBGP/iBGP 邻居，或直接执行原生 <code>vtysh</code> 命令。</td></tr>
+      <tr><td><strong>9. 🧰 高阶网络工具 (ARP/VXLAN/VRF)</strong></td><td>L3 三层：绑定静态 ARP、创建 <strong>VXLAN 隧道</strong>（支持多对端 VTEP）、创建 VRF 虚拟路由表、Loopback 口、修改 MTU/MAC、添加 <code>ip rule</code> 策略路由。</td></tr>
+      <tr><td><strong>10. 🏓 Ping 连通性测试</strong></td><td>诊断测试：任选源节点向目标 IP 发起 ICMP 探测，快速验证二/三层连通性、TTL 跳数变化与往返时延。</td></tr>
+      <tr><td><strong>11. 📜 控制台与命令日志</strong></td><td>诊断测试：在任意命名空间或容器内执行命令，支持高频关键词下拉补全与点击快筛，日志按容量自动轮转并对单条超长输出做首尾保留截断。</td></tr>
+      <tr><td><strong>12. 🔧 编译与版本管理</strong></td><td>研发工具：准备源码和 SDK 后选择组件、检查差异、编译并备份部署，或打包带标签的自研镜像。操作会重启进程，可能中断流量。</td></tr>
+      <tr><td><strong>13. 🧪 自动化测试中心</strong></td><td>自动化验证：先按协议运行只读检查。主动探测可能断链，完整回归会清空并重建拓扑。报告支持 HTML 和 JSON。</td></tr>
     </table>
   </section>
 
@@ -166,11 +166,11 @@ sudo bash stop-workbench.sh</code></pre>
     <h2>6. 常见问题排坑 (FAQ)</h2>
     <ul>
       <li><strong>Q1：两台跨路由器的主机配了 IP 还是 Ping 不通？</strong><br>
-        请检查：① 中间路由器节点是否已开启 <code>ip_forward=1</code>（在 Tab 3 配路由勾选「同时开转发」或在 Tab 7 点击「一键开启三层路由转发」）；② 两端主机是否配置了指向中间路由器接口 IP（注意不是指向自己接口 IP！）的 <code>default</code> 默认网关或回程路由。</li>
+        请检查：① 中间路由器节点是否已开启 <code>ip_forward=1</code>（在第 7 页签配路由勾选「同时开转发」或在第 9 页签「高阶网络工具」点击「一键开启三层路由转发」）；② 两端主机是否配置了指向中间路由器接口 IP（注意不是指向自己接口 IP！）的 <code>default</code> 默认网关或回程路由。</li>
       <li><strong>Q2：为什么 Syslog 里搜不到昨天测试时的历史日志？</strong><br>
         Linux <code>rsyslog</code> 每天凌晨会自动将昨日日志轮转为 <code>/var/log/syslog.1</code>。当搜索无结果时，日志面板会自动弹出提示条，点击其中的「一键同时检索历史轮转日志」即可。</li>
       <li><strong>Q3：VXLAN 大包 Ping（如 <code>ping -s 1472</code>）不通怎么办？</strong><br>
-        VXLAN 外层封装会增加 50 字节开销（14B Eth + 20B IP + 8B UDP + 8B VXLAN）。在 Tab 7 将底层 Underlay 物理连线接口的 MTU 调大至 <code>1550</code>（或将内层主机口 MTU 调为 <code>1450</code>）即可满载透传。</li>
+        VXLAN 外层封装会增加 50 字节开销（14B Eth + 20B IP + 8B UDP + 8B VXLAN）。在第 9 页签「高阶网络工具」将底层 Underlay 物理连线接口的 MTU 调大至 <code>1550</code>（或将内层主机口 MTU 调为 <code>1450</code>）即可满载透传。</li>
     </ul>
   </section>
 </main>

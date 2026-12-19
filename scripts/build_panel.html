@@ -648,6 +648,7 @@
       document.getElementById("builderWrap").style.display = "block";
       document.getElementById("toggleBuilderBtn")?.classList.add("active");
       document.querySelectorAll("#builderTabs button").forEach(b => b.classList.toggle("active", b.dataset.btab === "tests"));
+      document.querySelectorAll("#builderTabs .btab-group").forEach(g => g.classList.toggle("has-active", !!g.querySelector("button.active")));
       document.querySelectorAll(".btab-pane").forEach(p => p.classList.toggle("active", p.id === "btab-tests"));
     }
 

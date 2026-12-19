@@ -694,7 +694,7 @@ def create_veth_link(scope_a: str, if_a: str, scope_b: str, if_b: str, auto_up: 
             continue
         cmds.append(f"# {sc}/{ifn} 对应 SONiC 端口 {lab_nodes.eth_to_port(ifn)}")
         if (lab_nodes.inventory(force=True) or {}).get(sc.split(":", 1)[1], {}).get("running"):
-            cmds.append(f"# {sc} 的 SONiC 已在运行：这条新线要在第 1 页签点「保存并重启」后才生效（vslib 只在启动时绑定端口）")
+            cmds.append(f"# {sc} 的 SONiC 已在运行：这条新线要在「节点管理」页签点「保存并重启」后才生效（vslib 只在启动时绑定端口）")
 
     return {"ok": True, "cmds": cmds, "if_a": if_a, "if_b": if_b}
 
@@ -1042,7 +1042,7 @@ def config_route(
     if _is_sonic(scope):
         if action == "del" and route_type != "static":
             raise DependencyError(
-                f"{dst} 不是 SONiC 静态路由（来源 {route_type}）：直连路由请删接口 IP，BGP/OSPF 路由请到第 6 页签调整",
+                f"{dst} 不是 SONiC 静态路由（来源 {route_type}）：直连路由请删接口 IP，BGP/OSPF 路由请到「OSPF / BGP 动态路由」页签调整",
                 deps=[f"{scope} 的 {route_type} 路由由 SONiC / FRR 维护"], can_force=False)
         if action not in ("del", "replace", "update"):
             raise ValueError(f"不支持的路由操作: {action}")
@@ -2266,7 +2266,7 @@ def _sonic_start_lines(specs: list[dict]) -> list[str]:
             out.append(f"docker exec -i {nm} bash -c 'cat > /tmp/wb-frr.conf' <<'FRR_EOF'\n{s['frr'].strip()}\nFRR_EOF")
             out.append(f"docker exec {nm} vtysh -f /tmp/wb-frr.conf >/dev/null || true")
         if s.get("mclag"):
-            out.append(f"# {s['name']} 启用了 M-LAG：iccpd / mclagsyncd 由工作台加载模板时注入；单独运行本脚本时请在第 4 页签 M-LAG 卡片重新下发")
+            out.append(f"# {s['name']} 启用了 M-LAG：iccpd / mclagsyncd 由工作台加载模板时注入；单独运行本脚本时请在「链路聚合与网桥」页签 M-LAG 卡片重新下发")
         out += sonic_cfg.kernel_script_lines(s["name"], s.get("kernel") or {})
         out.append(f"docker exec {nm} config save -y >/dev/null")
     return out
@@ -3165,7 +3165,7 @@ def create_container_node(name: str, kind: str, image: str = "") -> dict:
     emit_topo_log(f">>> [容器节点] 创建 {kind} 节点 docker:{name}（镜像 {image or lab_nodes.SONIC_IMAGE}）")
     cmds = lab_nodes.create_node(name, kind, image)
     if kind == "sonic":
-        cmds.append(f"# 网络壳已建好：先在第 2 页签把线接到 docker:{name}（端口留空自动分配 eth1、eth2…），再在节点表点「启动 SONiC」")
+        cmds.append(f"# 网络壳已建好：先在「连线管理」页签把线接到 docker:{name}（端口留空自动分配 eth1、eth2…），再在节点表点「启动 SONiC」")
     return {"ok": True, "cmds": cmds, "id": f"docker:{name}"}
 
 

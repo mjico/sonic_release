@@ -16,6 +16,7 @@ import time
 
 import lab_nodes
 import lab_config
+import cmd_logger
 import lldp_lab
 import net_topo_builder as topo
 import mclag_vs_lab as ml
@@ -730,9 +731,31 @@ class Center:
             else:
                 raise RuntimeError("恢复后实验 B LACP 未收敛")
         self.pending.unlink()
+        self._prune_old_runs()
         topo.note_mutation(True)
         topo.note_mutation(False)
         self.update(recovery=f"成功：{len(nodes)} 节点 / {len(links)} 连线", ui_state=meta["ui"])
+
+    def _prune_old_runs(self, keep: int = 10):
+        """清理历史完整回归留下的旧任务目录，保护当前任务与待恢复备份。"""
+        if not self.root.is_dir():
+            return
+        protected = {str(self.job.get("id") or "")}
+        if self.pending.exists():
+            try:
+                protected.add(json.loads(self.pending.read_bytes()))
+            except Exception:
+                return
+        dirs = []
+        for child in self.root.iterdir():
+            if child.is_dir() and re.fullmatch(r"[0-9a-f]{16}", child.name) and child.name not in protected:
+                try:
+                    dirs.append((child.stat().st_mtime, child))
+                except OSError:
+                    pass
+        dirs.sort(key=lambda item: item[0], reverse=True)
+        for _, old_dir in dirs[keep:]:
+            shutil.rmtree(old_dir, ignore_errors=True)
 
     def _script(self, key, row):
         require(key in FULL, "未知脚本")
@@ -760,9 +783,13 @@ class Center:
                         raise Cancelled("已取消，清理测试环境")
                     raise TimeoutError("测试运行超过 20 分钟")
                 with self.lock:
-                    row["detail"] = safe_detail(path.read_text(encoding="utf-8", errors="replace"))
+                    try:
+                        tail_txt = "".join(cmd_logger.tail_lines(path, 160, 256 * 1024))
+                    except OSError:
+                        tail_txt = ""
+                    row["detail"] = safe_detail(tail_txt)
                 time.sleep(.5)
-        output = path.read_text(encoding="utf-8", errors="replace")
+        output = "".join(cmd_logger.tail_lines(path, 4000, 512 * 1024))
         require(proc.returncode == 0, f"退出码 {proc.returncode}：{output[-5600:]}")
         if key in SMOKE:
             require(output.count("[PASS]") >= {"basic": 15, "adv": 13, "mclag": 8}[key], "冒烟步骤未全部执行")

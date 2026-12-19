@@ -95,6 +95,13 @@ EOF
 
 prepare_runtime() {
   mkdir -p "$LOG_DIR"
+  if [[ -f "$RUNTIME_LOG" ]]; then
+    local rsize
+    rsize="$(stat -c '%s' "$RUNTIME_LOG" 2>/dev/null || echo 0)"
+    if [[ "$rsize" -ge $((10 * 1024 * 1024)) ]]; then
+      mv -f "$RUNTIME_LOG" "${RUNTIME_LOG}.1" 2>/dev/null || : > "$RUNTIME_LOG"
+    fi
+  fi
   for mod in team team_mode_lacp 8021q bridge vxlan vrf; do
     modprobe "$mod" 2>/dev/null || true
   done
