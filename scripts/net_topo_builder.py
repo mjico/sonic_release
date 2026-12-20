@@ -2683,6 +2683,8 @@ def save_topology_template(
     if len(disp_name) > 80:
         raise ValueError("模板名称过长 (最多 80 字符)")
 
+    # 保存范围由用户选择决定，实验 C 下方的节点过滤只用于脚本导出。
+    endpoints = (ui_state or {}).get("endpointPlan") if not only_nodes else None
     # 专用实验 C 的 Leaf 和服务器必须一起由 mclag_vs_lab 重建，不能只回放四个空 netns。
     import mclag_vs_lab
     lab_c = bool((not only_nodes or SNAPSHOT_EXCLUDE.intersection(only_nodes)) and mclag_vs_lab.lab_containers())
@@ -2704,7 +2706,6 @@ def save_topology_template(
         and (allowed is None or lk["a"]["node"] in allowed or lk["b"]["node"] in allowed)
     ]
 
-    endpoints = (ui_state or {}).get("endpointPlan") if not only_nodes else None
     if not ns_nodes and not sel_links and not lab_c and not (ui_state or {}).get("device_bindings") and not endpoints:
         raise ValueError("当前没有可保存的自定义实验节点或连线")
     for lk in topo["links"]:

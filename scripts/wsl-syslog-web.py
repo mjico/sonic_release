@@ -2863,7 +2863,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
         if (clear) { setTestCases([]); endpointPanel.restore(); }
         applyTemplate(spec.uiTpl);
       }
-      else applyRestoredUiState(res.ui_state);
+      else applyRestoredUiState(res.ui_state, {merge: mode === "merge"});
       await refreshPhysicalDevices();
       await fetchTopology();
       if (spec || !res.ui_state?.viewTransform) fitTopoToView(true);
@@ -6033,8 +6033,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
     };
   }
 
-  function applyRestoredUiState(ui) {
-    endpointPanel.restore(ui?.endpointPlan || []);
+  function applyRestoredUiState(ui, {merge = false} = {}) {
+    if (!merge || ui?.endpointPlan) endpointPanel.restore(ui?.endpointPlan || []);
     setTestCases(ui?.testCases || []);
     if (!ui || typeof ui !== "object") return;
     if (ui.nodePositions && Object.keys(ui.nodePositions).length > 0) {
