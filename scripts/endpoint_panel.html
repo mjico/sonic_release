@@ -1,0 +1,165 @@
+<details id="ep-plan" style="font-size:12px;margin:10px 0">
+  <summary style="cursor:pointer;font-weight:600">通用测试端点 · 模拟网卡资源池</summary>
+  <style>
+    #ep-plan input { width:102px; max-width:22vw; padding:5px }
+    #ep-plan input[type=number] { width:66px }
+    #ep-plan td { vertical-align:middle; padding:4px }
+    #ep-plan .row, #ep-center .row { margin:8px 0 }
+    #ep-plan .ep-scroll, #ep-output { overflow:auto; max-height:320px }
+    #ep-output { white-space:pre-wrap; font:12px/1.6 monospace }
+  </style>
+  <p>仅使用模拟网卡。每行一个端口，同主机、同节点、同组名组成一个 Bond。留空组名表示独立端点。交换机名称是逻辑接线标识，所有对端共用一座模拟网桥。</p>
+  <div class="row">
+    <select id="ep-example" aria-label="示例">
+      <option value="pair">普通双端点</option><option value="vlan">VLAN 互通与隔离</option>
+      <option value="bond">实验 B · LACP</option><option value="dual">双归接入</option>
+    </select>
+    <button type="button" id="ep-fill">载入示例</button>
+    <button type="button" id="ep-import">从虚实接线生成</button>
+    <button type="button" id="ep-add">添加网卡</button>
+    <button type="button" id="ep-check" class="teal">去测试中心预检</button>
+  </div>
+  <div class="ep-scroll">
+    <table class="res-table"><thead><tr>
+      <th>测试主机</th><th>模拟网卡</th><th>节点</th><th>接口</th><th>对端</th><th>对端口</th>
+      <th>组名</th><th>VLAN</th><th>标签</th><th>模拟状态</th><th></th>
+    </tr></thead><tbody id="ep-rows"></tbody></table>
+  </div>
+  <p>保存全部拓扑可保留映射；模拟状态、运行结果和资源锁不会写入模板。恢复后请重新预检。</p>
+</details>
+<!--ENDPOINT_CENTER-->
+<details id="ep-center" class="lt-box">
+  <summary>隔离端点模拟 · 与当前拓扑和真机无关</summary>
+  <div class="row">
+    <button type="button" id="ep-edit">编辑端点</button>
+    <button type="button" id="ep-assess">重新预检</button>
+    <button type="button" id="ep-run" class="teal" disabled>运行隔离模拟</button>
+    <button type="button" id="ep-download" disabled>下载模拟报告 JSON</button>
+    <span id="ep-status" role="status">先在第 2 页签配置模拟网卡。</span>
+  </div>
+  <div id="ep-abilities"></div>
+  <pre id="ep-output"></pre>
+</details>
+<!--ENDPOINT_JS-->
+const endpointPanel = (() => {
+  const el = id => document.getElementById("ep-"+id);
+  const fields = ["host","nic","node","iface","peer","port","bond","vlan","tagged","state"];
+  const labels = ["测试主机","模拟网卡","节点","接口","对端","对端口","组名","VLAN","标签","模拟状态"];
+  const states = {dedicated:"专用",management:"管理口",route:"默认路由",configured:"业务配置",
+                  busy:"占用",unknown:"未知",missing:"缺失",changed:"身份变化",plain:"仅普通口"};
+  let generation = 0, busy = false, approved = "", report = null;
+  function invalidate() {
+    generation++; approved = ""; report = null;
+    el("run").disabled = el("download").disabled = true;
+    el("status").textContent = "映射已变化，请重新预检。";
+    el("output").textContent = ""; el("abilities").replaceChildren();
+  }
+  function add(data={}) {
+    const row = el("rows").insertRow();
+    const n = el("rows").rows.length;
+    const values = {host:"sim1",nic:"nic"+n,node:"host"+n,iface:"eth0",peer:"Leaf1",
+                    port:"Ethernet"+(n-1)*4,bond:"",vlan:20,tagged:false,state:"dedicated",...data};
+    fields.forEach((name,i) => {
+      const choices = name==="state" ? states : name==="tagged" ? {false:"无标签",true:"带标签"} : null;
+      const input = document.createElement(choices ? "select":"input");
+      if (choices) for (const [v,label] of Object.entries(choices)) input.add(new Option(label,v));
+      else if (name==="vlan") {input.type="number";input.min=1;input.max=4094;}
+      else input.maxLength = name==="nic" ? 60 : 64;
+      input.value = String(values[name]); input.dataset.name = name;
+      input.setAttribute("aria-label",labels[i]); row.insertCell().append(input);
+    });
+    row.dataset.identity = values.identity || "sim:"+values.nic;
+    row.querySelector('[data-name="nic"]').oninput = e => row.dataset.identity = "sim:"+e.target.value.trim();
+    const remove = document.createElement("button");
+    remove.type="button"; remove.textContent="移除"; remove.onclick=()=>{row.remove();invalidate();};
+    row.insertCell().append(remove);
+    invalidate();
+  }
+  function read() {
+    const states=[], plan=[];
+    for (const row of el("rows").rows) {
+      const entry={identity:row.dataset.identity};
+      for (const input of row.querySelectorAll("[data-name]")) {
+        const name=input.dataset.name, v=input.value.trim();
+        if (name==="state") states.push(v);
+        else entry[name]=name==="vlan" ? Number(v) : name==="tagged" ? v==="true" : v;
+      }
+      plan.push(entry);
+    }
+    return {plan,states};
+  }
+  function restore(plan=[]) {
+    el("rows").replaceChildren();invalidate();
+    for (const item of plan) add(item);
+  }
+  function replace(rows) {
+    if (!el("rows").rows.length || confirm("替换当前模拟映射？原有物理接线不会改变。")) restore(rows);
+  }
+  el("rows").oninput = invalidate;
+  el("add").onclick = () => add();
+  el("fill").onclick = () => {
+    const mode=el("example").value;
+    if (mode==="pair") return replace([{},{}]);
+    if (mode==="vlan") return replace([{},{tagged:true},{vlan:30},{vlan:30,tagged:true}]);
+    replace([{node:"sw-srv3",bond:"bond0"},{node:"sw-srv3",iface:"eth1",bond:"bond0",
+             peer:mode==="dual"?"Leaf2":"Leaf1"},{node:"sw-srv2"}]);
+  };
+  el("import").onclick = () => {
+    const rows=[];
+    for (const d of physicalPlans) for (const l of d.links) {
+      if (l.local.startsWith("physical:")) continue;
+      const split=l.local.indexOf("/");
+      rows.push({node:l.local.slice(0,split),iface:l.local.slice(split+1),peer:d.id,port:l.port});
+    }
+    if (!rows.length) return alert("请先规划虚拟节点与物理设备间的接线。");
+    replace(rows);
+  };
+  async function request(run=false) {
+    if (busy) return;
+    const payload=read(), signature=JSON.stringify(payload), token=generation;
+    if (run && (signature!==approved || !confirm("仅在全新隔离空间内建立虚拟网卡并收发测试 UDP，确认执行？"))) return;
+    busy=true; el("run").disabled=el("assess").disabled=el("download").disabled=true;
+    report=null; approved=""; el("abilities").replaceChildren(); el("output").textContent="";
+    el("status").textContent=run?"正在隔离模拟，结束后自动释放…":"预检中…";
+    try {
+      const result=await postJson("/api/tests/endpoints/"+(run?"simulate":"inspect"), {...payload,confirmed:run});
+      if (generation!==token) return;
+      for (const [name,reason] of Object.entries(result.cases)) {
+        const line=document.createElement("div");
+        line.textContent=`${name} · ${reason || (result.issues.length?"受预检阻止":"适用")}`;
+        el("abilities").append(line);
+      }
+      if (result.issues.length) {
+        el("status").textContent="预检未通过";
+        el("output").textContent=result.issues.join("\n");return;
+      }
+      approved=signature;
+      el("status").textContent=`${result.interfaces} 个模拟口 / ${result.endpoints} 个端点 · `+
+        (run?(result.report.passed?"模拟通过":"模拟失败"):"预检通过，内核能力以实际运行结果为准");
+      if (run) {
+        report={...result,plan:payload.plan,observedAt:new Date().toISOString()};
+        el("output").textContent=result.report.flows.map(f=>
+          `${f.source} → ${f.destination} [${f.expected}] 发 ${f.sent} 收 ${f.received} 抓取 ${f.captured} ${f.passed?"通过":"失败"}`
+        ).join("\n")+"\nFDB 学习："+result.report.learned.join("、")+
+          "\n聚合选中："+JSON.stringify(result.report.selected)+"\n交换侧端口计数增量：\n"+
+          Object.entries(result.report.counters).map(([p,c])=>`${result.report.port_map[p]} RX ${c.rx} TX ${c.tx}`).join("\n")+
+          "\n"+result.report.cleanup;
+      }
+    } catch(e) {
+      if (generation===token) el("status").textContent=e.message;
+    } finally {
+      busy=false;el("assess").disabled=false;el("run").disabled=!approved;el("download").disabled=!report;
+    }
+  }
+  el("check").onclick=()=>{activateBuilderTab("tests");el("center").open=true;el("center").scrollIntoView();return request();};
+  el("edit").onclick=()=>{activateBuilderTab("veth");el("plan").open=true;el("plan").scrollIntoView();};
+  el("assess").onclick=()=>request();
+  el("run").onclick=()=>request(true);
+  el("download").onclick=()=>{
+    if (!report) return;
+    const a=document.createElement("a");
+    a.href=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:"application/json"}));
+    a.download="endpoint-simulation.json";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+  };
+  return {snapshot:()=>read().plan,restore};
+})();

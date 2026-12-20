@@ -1414,6 +1414,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
           <div id="linkMessage" role="status" style="font-size:12px;margin-bottom:8px;color:var(--navy)"></div>
           <div id="wirePlans" class="res-table-wrap" hidden></div>
           <!--WIRE_PANEL-->
+          <!--ENDPOINT_PLAN-->
           <div class="row">
             <label>快捷删口（veth / bridge / team）：</label>
             <select id="delIfScope"></select>
@@ -2859,7 +2860,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       await refreshSavedTemplates();
       await refreshEnvironment();
       if (spec) {
-        if (clear) setTestCases([]);
+        if (clear) { setTestCases([]); endpointPanel.restore(); }
         applyTemplate(spec.uiTpl);
       }
       else applyRestoredUiState(res.ui_state);
@@ -6007,6 +6008,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
   // ==================== 自定义拓扑模板保存/加载 与 一键清空拓扑 ====================
   function captureCurrentUiState() {
     return {
+      endpointPlan: endpointPanel.snapshot(),
       testCases: getTestCases(),
       controls: Object.fromEntries(["logSourceSel", "searchInput", "hideNoiseChk", "rotatedChk", "limitSel",
         "capScopeSel", "capIfaceSel", "capBpfInput", "capMaxPktsSel", "capDurSel", "capSearchInput",
@@ -6032,6 +6034,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
   }
 
   function applyRestoredUiState(ui) {
+    endpointPanel.restore(ui?.endpointPlan || []);
     setTestCases(ui?.testCases || []);
     if (!ui || typeof ui !== "object") return;
     if (ui.nodePositions && Object.keys(ui.nodePositions).length > 0) {
@@ -6087,7 +6090,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
         group.label = backup ? "自动备份与快照" : "我的实验";
         group.dataset.customTpls = "1";
         for (const t of list.filter(t => !!t.is_auto_backup === backup)) {
-          const planned = t.physical_count ? ` + ${t.physical_count} 物理引用` : "";
+          const planned = (t.physical_count ? ` + ${t.physical_count} 物理引用` : "") +
+            (t.endpoint_count ? ` + ${t.endpoint_count} 模拟口` : "");
           group.appendChild(new Option(`${t.name} · ${t.node_count} 节点 / ${t.link_count} 线${planned}`, "saved:" + t.id));
         }
         if (group.children.length) tplSelect.appendChild(group);
@@ -6128,6 +6132,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       hideTopoError();
       templateStatus(`✓ 已保存《${res.name}》：${res.node_count} 个节点、${res.link_count} 条连线。` +
         (res.physical_count ? ` 另含 ${res.physical_count} 个物理引用（仅规划）。` : "") +
+        (res.endpoint_count ? ` 含 ${res.endpoint_count} 个模拟口。` : "") +
         (res.lab_c ? " 实验 C 部分按标准配置重建，不保存运行中的故障及临时改动。" : ""));
       const headerLine = `# 模板《${res.name}》(${res.node_count}节点 / ${res.link_count}连线) 已保存至: ${res.sh_path}`;
       showCmdEcho(`✅ 已保存拓扑模板《${res.name}》（生成的重建命令明细）`, [headerLine, ...(res.cmds || [])]);
@@ -6182,6 +6187,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       });
       if (!onlyNodes) {
         setTestCases([]);
+        endpointPanel.restore();
         await refreshPhysicalDevices();
         if (Object.keys(nodePositions).length > 0) {
           pushCanvasHistory(JSON.parse(JSON.stringify(nodePositions)), { ...viewTransform }, "清空拓扑前");
@@ -6823,6 +6829,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
   /*WIRE_JS*/
   /*DEVICE_JS*/
+  /*ENDPOINT_JS*/
   /*TEST_JS*/
   /*LLDP_JS*/
   /*BUILD_JS*/
@@ -6875,6 +6882,11 @@ INDEX_HTML = INDEX_HTML.replace("<!--DEVICE_PANEL-->", device_markup).replace("/
 with open(os.path.join(SCRIPT_DIR, "physical_topology.html"), encoding="utf-8") as panel_file:
     wire_markup, wire_script = panel_file.read().split("<!--WIRE_JS-->")
 INDEX_HTML = INDEX_HTML.replace("<!--WIRE_PANEL-->", wire_markup).replace("/*WIRE_JS*/", wire_script)
+with open(os.path.join(SCRIPT_DIR, "endpoint_panel.html"), encoding="utf-8") as panel_file:
+    ep_markup, ep_script = panel_file.read().split("<!--ENDPOINT_JS-->")
+ep_plan, ep_center = ep_markup.split("<!--ENDPOINT_CENTER-->")
+INDEX_HTML = INDEX_HTML.replace("<!--ENDPOINT_PLAN-->", ep_plan).replace("<!--ENDPOINT_CENTER-->", ep_center)
+INDEX_HTML = INDEX_HTML.replace("/*ENDPOINT_JS*/", ep_script)
 
 
 class WorkbenchHandler(BaseHTTPRequestHandler):
@@ -7063,6 +7075,9 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             body = self._read_json_body()
             if not isinstance(body, dict):
                 raise ValueError("需要 JSON 对象")
+            if path in ("/api/tests/endpoints/inspect", "/api/tests/endpoints/simulate"):
+                self._send_json(self.server.tests.endpoints(path.rsplit("/", 1)[1], body))
+                return
             match = re.fullmatch(r"/api/devices/(physical:[a-z0-9_-]+)/(verify|query|bind|detach|wire)", path)
             if not match and path != "/api/devices":
                 raise ValueError("未知设备操作")
@@ -7088,7 +7103,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
-        if path == "/api/devices" or path.startswith("/api/devices/"):
+        if path == "/api/devices" or path.startswith(("/api/devices/", "/api/tests/endpoints/")):
             self._devices_post(path)
             return
         tests = self.server.tests

@@ -23,6 +23,7 @@ import lab_config
 import cmd_logger
 import lab_nodes
 import device_adapter
+import endpoint_lab
 import sonic_node_cfg as sonic_cfg
 
 SAFE_NAME_RE = re.compile(r"^[a-zA-Z0-9_.:-]+$")
@@ -2645,6 +2646,7 @@ def list_saved_templates() -> dict:
                 "name": meta.get("name", tid),
                 "node_count": meta.get("node_count", 0),
                 "physical_count": len((meta.get("ui_state") or {}).get("device_bindings", [])),
+                "endpoint_count": len((meta.get("ui_state") or {}).get("endpointPlan", [])),
                 "link_count": meta.get("link_count", 0),
                 "nodes_preview": meta.get("nodes_preview", ""),
                 "node_ids": meta.get("node_ids", []),
@@ -2702,7 +2704,8 @@ def save_topology_template(
         and (allowed is None or lk["a"]["node"] in allowed or lk["b"]["node"] in allowed)
     ]
 
-    if not ns_nodes and not sel_links and not lab_c and not (ui_state or {}).get("device_bindings"):
+    endpoints = (ui_state or {}).get("endpointPlan") if not only_nodes else None
+    if not ns_nodes and not sel_links and not lab_c and not (ui_state or {}).get("device_bindings") and not endpoints:
         raise ValueError("当前没有可保存的自定义实验节点或连线")
     for lk in topo["links"]:
         a, b = lk["a"]["node"], lk["b"]["node"]
@@ -2736,6 +2739,10 @@ def save_topology_template(
 
     # 若仅保存分组，过滤只保留相关的 nodePositions
     clean_ui = dict(ui_state or {})
+    if endpoints:
+        clean_ui["endpointPlan"] = endpoint_lab.intent(endpoints)
+    else:
+        clean_ui.pop("endpointPlan", None)
     physical_ids = {d["id"] for d in clean_ui.get("device_bindings", [])}
     if not physical_ids:
         clean_ui.pop("device_bindings", None)
@@ -2787,6 +2794,7 @@ def save_topology_template(
         "name": disp_name,
         "node_count": len(node_ids),
         "physical_count": len(physical_ids),
+        "endpoint_count": len(clean_ui.get("endpointPlan", [])),
         "link_count": link_count,
         "lab_c": lab_c,
         "sh_path": sh_path,
@@ -2812,7 +2820,8 @@ def clear_topology(
 
     # 清空前自动生成后悔药快照！
     backed_up = False
-    if auto_backup and (target_ns_nodes or target_ctr or (ui_state or {}).get("device_bindings")):
+    has_plans = (ui_state or {}).get("device_bindings") or (ui_state or {}).get("endpointPlan")
+    if auto_backup and (target_ns_nodes or target_ctr or has_plans):
         try:
             save_topology_template(
                 name="🕒 [自动备份] 上次清空前快照",
@@ -2823,7 +2832,7 @@ def clear_topology(
             )
             backed_up = True
         except Exception as exc:
-            if target_ns_nodes or (ui_state or {}).get("device_bindings") or any(n.get("managed") for n in topo["nodes"]):
+            if target_ns_nodes or has_plans or any(n.get("managed") for n in topo["nodes"]):
                 raise RuntimeError(f"备份失败，未清空拓扑：{exc}") from exc
 
     cmds: list[str] = []
@@ -2937,6 +2946,8 @@ def load_topology_template(tpl_id: str, clear_first: bool = True, current_ui_sta
 
     script_text = meta.get("script", "")
     refs = (meta.get("ui_state") or {}).get("device_bindings", [])
+    if "endpointPlan" in (meta.get("ui_state") or {}):
+        meta["ui_state"]["endpointPlan"] = endpoint_lab.intent(meta["ui_state"]["endpointPlan"])
     if refs and devices is None:
         raise ValueError("含物理引用的模板须从工作台核对后恢复")
     if devices is not None:

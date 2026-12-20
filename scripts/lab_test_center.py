@@ -16,6 +16,7 @@ import time
 
 import lab_nodes
 import device_adapter
+import endpoint_lab
 import lab_config
 import cmd_logger
 import lldp_lab
@@ -373,6 +374,27 @@ class Center:
     def _bound(self):
         devices = getattr(self, "devices", None)
         return devices is not None and devices.has_bindings()
+
+    def endpoints(self, action, body):
+        """Separate from read/active/full: never call the workspace or an SSH adapter."""
+        require(action in ("inspect", "simulate") and set(body) <= {"plan", "states", "confirmed"},
+                "端点模拟参数无效")
+        plan, states = body.get("plan"), body.get("states")
+        result = endpoint_lab.assess(plan, states)
+        if action == "inspect":
+            return dict(ok=True, **result)
+        require(body.get("confirmed") is True, "请明确确认隔离模拟")
+        require(not result["issues"], "；".join(result["issues"]))
+        with self.lock:
+            require(not self.job.get("running") and not self.inflight and not self.pending.exists()
+                    and not self.web.ISSU_JOBS.running() and not self.web.MCLAG_JOBS.running()
+                    and not self.web.APP_BUILDS.running(), "工作台忙或存在待恢复任务")
+            self.inflight += 1
+        try:
+            return dict(ok=True, report=endpoint_lab.simulate(plan, states), **result)
+        finally:
+            with self.lock:
+                self.inflight -= 1
 
     def _require_virtual(self):
         require(not self._bound(), BOUND_WARNING)
