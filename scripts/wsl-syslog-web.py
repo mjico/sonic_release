@@ -1400,7 +1400,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
             </span>
           </div>
           <div class="row" style="margin-bottom:8px;">
-            <label>拉虚拟网线 (veth pair)：</label>
+            <label id="linkKind">虚拟网线 (veth pair)：</label>
             <select id="vethScopeA"></select>
             <input type="text" id="vethIfA" placeholder="接口A (如 eth0)" value="eth0" style="width:125px;font-family:Consolas,monospace;">
             <span style="font-weight:700;color:#1f6feb;">⟷</span>
@@ -1408,7 +1408,12 @@ INDEX_HTML = r"""<!DOCTYPE html>
             <input type="text" id="vethIfB" placeholder="接口B (如 eth0)" value="eth0" style="width:125px;font-family:Consolas,monospace;">
             <label title="如果要拿去组 teamd LAG，可取消勾选或交给组 LAG 功能自动先 down"><input type="checkbox" id="vethAutoUp" checked> 立即设为 UP</label>
             <button id="createVethBtn" class="primary">+ 创建连线</button>
+            <button id="cancelWire" type="button" hidden>取消编辑</button>
+            <datalist id="linkPortsA"></datalist><datalist id="linkPortsB"></datalist>
           </div>
+          <div id="linkMessage" role="status" style="font-size:12px;margin-bottom:8px;color:var(--navy)"></div>
+          <div id="wirePlans" class="res-table-wrap" hidden></div>
+          <!--WIRE_PANEL-->
           <div class="row">
             <label>快捷删口（veth / bridge / team）：</label>
             <select id="delIfScope"></select>
@@ -3685,6 +3690,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
   }
 
   function buildNodeDisplayRows(node) {
+    if (node.type === "physical") return node.ifaces;
     // 支持多层递归归属：bridge -> PortChannel(team) -> 物理口，以及父接口 -> 802.1Q 子接口
     const hideTap = document.getElementById("hideIdleTapChk").checked;
     const ifaces = hideTap ? node.ifaces.filter(i => !isIdleSonicTap(i)) : node.ifaces;
@@ -3750,11 +3756,12 @@ INDEX_HTML = r"""<!DOCTYPE html>
   // Render planned endpoints only in the canvas, never in local action selectors.
   let physicalPlans = [];
   function plannedNodes() {
+    if (wireDiscovery.actual()) return wireDiscovery.graph().nodes;
     return physicalPlans.map(d => ({
-      id:d.id, type:"physical", label:d.label, links:d.links,
+      id:d.id, type:"physical", label:d.label, links:d.links, peers:physicalPeers(d),
       status:d.missing ? "身份冲突" : !d.alias ? "离线规划" :
         (d.simulated ? "模拟 SSH" : "真机只读") + (d.verified ? "" : "·待核验"),
-      ifaces:[...new Set([...Object.values(d.ports), ...d.links.map(l => l.port)])]
+      ifaces:[...new Set([...Object.values(d.ports), ...physicalPeers(d).keys()])]
         .map(ifname => ({ifname, planned:true}))
     }));
   }
@@ -3773,7 +3780,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     // 更新连通拓扑组下拉框（比如你的 Spine/Leaf 组 vs 二层 sw1/sw2 组）
     const comps = computeConnectedComponents(baseNodes, topoData.links);
     const prevGrp = groupSel.value;
-    let grpOpts = `<option value="all">全部拓扑 (${baseNodes.length}节点)</option>`;
+    let grpOpts = `<option value="all">全部拓扑 (${baseNodes.length + physicalPlans.length}节点)</option>`;
     const compMap = {};
     comps.forEach((cIds, idx) => {
       const key = cIds.slice().sort().join(",");
@@ -3844,7 +3851,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
         const dst = ifaceAnchor[link.local] || ifaceAnchor[`netns:${link.local}`] || ifaceAnchor[`docker:${link.local}`];
         if (!src || !dst || src.box === dst.box) continue;
         const left = src.box.x < dst.box.x;
-        htmlParts.push(`<line x1="${src.box.x + (left ? NODE_W : 0)}" y1="${src.cy}" x2="${dst.box.x + (left ? 0 : NODE_W)}" y2="${dst.cy}" stroke="#b7791f" stroke-width="2" stroke-dasharray="5 5"><title>计划接线，未验证物理载波</title></line>`);
+        htmlParts.push(`<line x1="${src.box.x + (left ? NODE_W : 0)}" y1="${src.cy}" x2="${dst.box.x + (left ? 0 : NODE_W)}" y2="${dst.cy}" stroke="${link.color || "#b7791f"}" stroke-width="2" stroke-dasharray="${link.color && !link.dashed ? "none" : "5 5"}"><title>${escHtml(link.title || "计划接线，未验证物理载波")}</title></line>`);
       }
     }
 
@@ -4079,8 +4086,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
       htmlParts.push(`</g>`);
 
       if (n.type === "physical") {
-        const labels = b.rows.map(r => `${r.ifname} ⇢ ${n.links.find(l => l.port === r.ifname)?.local || "未规划对端"}`);
-        if (!labels.length) labels.push("请在物理设备面板规划接线");
+        const labels = b.rows.map(r => `${r.ifname} ⇢ ${n.peers.get(r.ifname) || "未规划对端"}`);
+        if (!labels.length) labels.push(wireDiscovery.actual() ? "暂无邻居数据" : "请在第 2 页签规划接线");
         labels.forEach((text, i) => htmlParts.push(`<text x="10" y="${HDR_H+18+i*ROW_H}" fill="#975a16" font-size="12">${escHtml(text.slice(0,36))}</text>`));
       } else if (!b.rows.length) {
         htmlParts.push(`<text x="${b.w/2}" y="${HDR_H + 18}" text-anchor="middle" fill="#94a3b8" font-size="11">(无非回环网口)</text>`);
@@ -4458,18 +4465,17 @@ INDEX_HTML = r"""<!DOCTYPE html>
   }
 
   function syncBuilderDropdowns() {
+    syncLinkChoices();
     const scopes = topoData.nodes.map(n => n.id);
     if (!scopes.length) return;
     const opts = topoData.nodes.map(n => `<option value="${escHtml(n.id)}">${escHtml(nodeOptLabel(n))}</option>`).join("");
 
-    ["vethScopeA", "vethScopeB", "delIfScope", "ipScopeSel", "rtScopeSel", "aggScopeSel", "vlScopeSel", "advScopeSel", "pingScopeSel", "cmdLogScopeSel"].forEach((id, idx) => {
+    ["delIfScope", "ipScopeSel", "rtScopeSel", "aggScopeSel", "vlScopeSel", "advScopeSel", "pingScopeSel", "cmdLogScopeSel"].forEach(id => {
       const el = document.getElementById(id);
       if (!el) return;
       const prev = el.value;
       el.innerHTML = opts;
       if (scopes.includes(prev)) el.value = prev;
-      else if (idx === 0 && scopes.length > 1) el.value = scopes[1];
-      else if (idx === 1 && scopes.length > 2) el.value = scopes[2];
     });
 
     // 删除 netns 与 FRR 路由器节点下拉框只列 netns 类型
@@ -5330,10 +5336,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
     const v = nextSonicEth(mine[0], scA === scB ? other.value.trim() : "");
     if (v !== null) mine[1].value = v;
   }
-  document.getElementById("vethScopeA").addEventListener("change", () => autoFillVethIf("A"));
-  document.getElementById("vethScopeB").addEventListener("change", () => autoFillVethIf("B"));
-
   document.getElementById("createVethBtn").addEventListener("click", async () => {
+    if (isPhysicalLink() || editingWire) return savePhysicalLink();
     await runTopoMutation("创建 veth 连线", "/api/topo/veth", {
       scope_a: document.getElementById("vethScopeA").value,
       if_a: document.getElementById("vethIfA").value.trim(),
@@ -6011,7 +6015,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
           return [id, el.type === "checkbox" ? el.checked : el.value];
         })),
       canvasHeight: document.getElementById("topoCanvasWrap").clientHeight,
-      nodePositions: JSON.parse(JSON.stringify(nodePositions || {})),
+      nodePositions: Object.fromEntries(Object.entries(nodePositions || {}).filter(([id]) => !id.startsWith("neighbor:")).map(([id,p]) => [id,{...p}])),
       viewTransform: { ...viewTransform },
       monitored: JSON.parse(JSON.stringify(monitored || [])),
       trafficForm: {
@@ -6817,6 +6821,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
   document.getElementById("mlDiffOnlyChk").addEventListener("change", mlRenderDb);
   document.getElementById("mlDbFilter").addEventListener("input", mlRenderDb);
 
+  /*WIRE_JS*/
   /*DEVICE_JS*/
   /*TEST_JS*/
   /*LLDP_JS*/
@@ -6867,6 +6872,9 @@ INDEX_HTML = INDEX_HTML.replace("<!--ISSU_PANEL-->", issu_markup).replace("/*ISS
 with open(os.path.join(SCRIPT_DIR, "device_panel.html"), encoding="utf-8") as panel_file:
     device_markup, device_script = panel_file.read().split("<!--DEVICE_JS-->")
 INDEX_HTML = INDEX_HTML.replace("<!--DEVICE_PANEL-->", device_markup).replace("/*DEVICE_JS*/", device_script)
+with open(os.path.join(SCRIPT_DIR, "physical_topology.html"), encoding="utf-8") as panel_file:
+    wire_markup, wire_script = panel_file.read().split("<!--WIRE_JS-->")
+INDEX_HTML = INDEX_HTML.replace("<!--WIRE_PANEL-->", wire_markup).replace("/*WIRE_JS*/", wire_script)
 
 
 class WorkbenchHandler(BaseHTTPRequestHandler):
@@ -7055,7 +7063,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             body = self._read_json_body()
             if not isinstance(body, dict):
                 raise ValueError("需要 JSON 对象")
-            match = re.fullmatch(r"/api/devices/(physical:[a-z0-9_-]+)/(verify|query|bind|detach)", path)
+            match = re.fullmatch(r"/api/devices/(physical:[a-z0-9_-]+)/(verify|query|bind|detach|wire)", path)
             if not match and path != "/api/devices":
                 raise ValueError("未知设备操作")
             key, action = match.groups() if match else ("", "register")

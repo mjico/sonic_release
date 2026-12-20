@@ -1,0 +1,238 @@
+<section id="wireDiscovery" style="padding:10px 0;font-size:12px;overflow-wrap:anywhere">
+  <div class="row">
+    <strong>物理拓扑</strong>
+    <select id="wireView" aria-label="物理拓扑视图">
+      <option value="plan">规划拓扑</option>
+      <option value="actual">实际拓扑 · LLDP</option>
+      <option value="diff">差异视图 · 规划 vs 实际</option>
+    </select>
+    <button type="button" id="wireScan" class="teal">发现 LLDP 邻居</button>
+    <label>自动刷新
+      <select id="wireInterval">
+        <option value="0">关闭</option><option value="30">30 秒</option>
+        <option value="60">1 分钟</option><option value="300">5 分钟</option>
+      </select>
+    </label>
+    <span id="wireSummary" role="status">请在第 1 页签登记并核验。显示名称应与 LLDP 系统名一致。</span>
+  </div>
+  <div id="wireLegend" hidden>差异：<b style="color:#16803c">绿 · 双向一致</b>　<b style="color:#b7791f">橙虚线 · 待核验</b>　<b style="color:#2563eb">蓝 · 未规划</b>　<b style="color:#b91c1c">红 · 端点冲突</b>　<b style="color:#64748b">灰 · Down / 查询失败</b>　<b style="color:#947000">黄 · 单向</b>。无 LLDP 不代表断链。</div>
+  <div id="wireSources" style="white-space:pre-wrap;margin:6px 0"></div>
+  <div class="res-table-wrap" id="wireResults"></div>
+</section>
+<!--WIRE_JS-->
+const wireDiscovery = (() => {
+  const el = name => document.getElementById("wire"+name);
+  let samples = new Map(), running = false, epoch = 0, registryKey = "";
+  let timer, cached, cachedView;
+  const key = (node,port) => `${node}/${port}`;
+  const identity = text => text.trim().toLowerCase().replace(/\.$/,"");
+  const endKey = end => key(end.id,end.port);
+  const pairKey = (a,b) => JSON.stringify([endKey(a),endKey(b)].sort());
+
+  function normalize(d, name) {
+    const ports = samples.get(d.id)?.ports || [];
+    const exact = ports.find(p => p.name === name);
+    if (exact) return exact.name;
+    const aliases = ports.filter(p => p.alias === name);
+    return aliases.length === 1 ? aliases[0].name : name;
+  }
+
+  function observations() {
+    const external = new Map(), seen = new Map();
+    for (const d of physicalPlans) {
+      for (const neighbor of samples.get(d.id)?.neighbors || []) {
+        const name = identity(neighbor.system);
+        const matches = physicalPlans.filter(n => identity(n.label) === name);
+        let peer = matches.length === 1 ? matches[0] : null;
+        if (!peer || peer.id === d.id || (peer.alias && !!d.simulated !== !!peer.simulated)) {
+          const id = `neighbor:${d.simulated?"sim":"ssh"}:` + encodeURIComponent(name);
+          peer = {id,label:neighbor.system,status:matches.length ? "名称冲突" : "未纳管",links:[],ports:{}};
+          external.set(id,peer);
+        }
+        const a = {id:d.id,port:normalize(d,neighbor.local)};
+        const b = {id:peer.id,port:normalize(peer,neighbor.port)};
+        const pair = pairKey(a,b);
+        if (!seen.has(pair)) seen.set(pair, {a,b,senders:new Set()});
+        seen.get(pair).senders.add(d.id);
+      }
+    }
+    return {external, links:[...seen.values()].map(l => ({...l, both:l.senders.size === 2}))};
+  }
+
+  function portState(end) {
+    const sample = samples.get(end.id);
+    if (!sample) return "未知";
+    const port = sample.ports?.find(p => p.name === end.port);
+    if (!port) return sample.ports ? "未列出" : "查询失败";
+    if (port.admin_up === false) return "管理 Down";
+    return port.oper_up === true ? "Up" : port.oper_up === false ? "Down" : "未知";
+  }
+
+  function graph() {
+    const view = el("View").value;
+    if (cached && cachedView === view) return cached;
+    cachedView = view;
+    const diff = view === "diff";
+    const {external,links} = observations();
+    const nodes = [...physicalPlans,...external.values()].map(d => ({
+      id:d.id, label:d.label, type:"physical", peers:new Map(), links:[],
+      status:d.status || (d.simulated ? "模拟 SSH" : "物理") +
+        (samples.get(d.id)?.neighbors ? " · 已读取" : " · 未采集")
+    }));
+    const byId = new Map(nodes.map(n => [n.id,n]));
+    const rows = [], planned = new Map(), occupied = new Map(), observed = new Map();
+    const uncertain = new Set();
+    if (diff) for (const d of physicalPlans) for (const link of d.links) {
+      const i = link.local.indexOf("/");
+      const remote = link.local.slice(0,i), iface = link.local.slice(i+1);
+      const peer = physicalPlans.find(n => n.id === remote);
+      const a = {id:d.id,port:normalize(d,link.port)};
+      const b = {id:remote,port:peer ? normalize(peer,iface) : iface};
+      const pair = pairKey(a,b);
+      planned.set(pair,{a,b,virtual:!peer});
+      occupied.set(endKey(a),pair); occupied.set(endKey(b),pair);
+    }
+    for (const {a,b} of links) {
+      // A failed port inventory can make an LLDP alias look like a different wire.
+      // Do not reuse stale aliases or mark either side of such a comparison red.
+      if ([a,b].some(end => samples.get(end.id)?.errors.length && !samples.get(end.id).ports)) {
+        uncertain.add(endKey(a)); uncertain.add(endKey(b));
+      }
+      for (const end of [a,b]) {
+        const id = endKey(end);
+        observed.set(id,(observed.get(id)||0)+1);
+      }
+    }
+    const actual = new Set(links.map(l => pairKey(l.a,l.b)));
+    for (const [id,plan] of planned) if (!actual.has(id)) links.push({...plan,missing:true});
+    for (const {a,b,both,missing,virtual} of links) {
+      const pair = pairKey(a,b);
+      const left = byId.get(a.id), right = byId.get(b.id);
+      const labelA = key(left.label,a.port), labelB = key(right?.label || b.id,b.port);
+      if (!left.peers.has(a.port)) left.peers.set(a.port,labelB);
+      if (right && !right.peers.has(b.port)) right.peers.set(b.port,labelA);
+      const ends = [a,b].map(endKey);
+      const ambiguous = ends.some(k => uncertain.has(k));
+      const conflict = !ambiguous && ends.some(k => (observed.get(k)||0)>1 ||
+        (occupied.has(k) && occupied.get(k)!==pair) || (missing && observed.has(k)));
+      const states = [portState(a),portState(b)];
+      const down = states.some(s => s.endsWith("Down"));
+      const failed = [a,b].some(e => samples.get(e.id)?.errors.length);
+      let title = both ? "双向 LLDP" : "单向 LLDP", color = both ? "#2563eb" : "#ca8a04";
+      if (diff) {
+        if (virtual) { title = "虚实规划 · 需人工核验"; color = "#b7791f"; }
+        else if (ambiguous) { title = missing ? "规划待核验" : "观测待核验"; color = "#64748b"; }
+        else if (conflict) { title = missing ? "规划冲突" : "实测端点冲突"; color = "#b91c1c"; }
+        else if (missing) { title = "待核验 · 暂无 LLDP"; color = "#b7791f"; }
+        else if (!planned.has(pair)) { title += " · 未规划"; color = "#2563eb"; }
+        else if (both) { title = "双向一致"; color = "#16803c"; }
+      }
+      if (down || failed) {
+        title += down ? " · 端口 Down" : " · 查询不完整";
+        if (!conflict) color = "#64748b";
+      }
+      left.links.push({port:a.port,local:endKey(b),color,title,dashed:!!missing});
+      rows.push([labelA,labelB,title,states.join(" / ")]);
+    }
+    for (const n of nodes) n.ifaces = [...n.peers.keys()].map(ifname => ({ifname,planned:true}));
+    cached = {nodes,rows};
+    return cached;
+  }
+
+  function show() {
+    cached = null;
+    el("Legend").hidden = el("View").value !== "diff";
+    const table = document.createElement("table");
+    table.className = "res-table";
+    const rows = graph().rows;
+    for (const cells of [["本端","对端","观测结果","端口 A / B"],...rows]) {
+      const row = table.insertRow();
+      for (const text of cells) row.insertCell().textContent = text;
+    }
+    el("Results").replaceChildren(...(rows.length && el("View").value!=="plan" ? [table] : []));
+    el("Sources").textContent = physicalPlans.map(d => {
+      const s = samples.get(d.id);
+      return `${d.label} · ${d.simulated ? "模拟 SSH" : d.alias ? "只读 SSH" : "离线规划"} · ` +
+        (s ? `${s.neighbors?.length ?? "未知"} 个邻居 ${s.errors.join("；")}` :
+          d.verified ? "待采集" : "未核验，不采集");
+    }).join("\n");
+    renderTopologySvg();
+  }
+
+  function reset() {
+    const next = JSON.stringify(physicalPlans.map(d => [d.id,d.revision,d.verified,d.missing]));
+    if (next === registryKey) return;
+    registryKey = next;
+    epoch++; samples.clear(); physicalPorts.clear();
+    clearTimeout(timer); el("Interval").value = "0";
+    el("View").value = "plan";
+    el("Summary").textContent = "请核验设备；显示名称应与 LLDP 系统名一致。";
+    show();
+  }
+
+  function schedule() {
+    clearTimeout(timer);
+    const seconds = Number(el("Interval").value);
+    if (seconds && !running) timer = setTimeout(() => {
+      if (document.hidden) schedule();
+      else scan(true);
+    },seconds*1000);
+  }
+
+  async function scan(automatic = false) {
+    if (running) return;
+    clearTimeout(timer);
+    const targets = physicalPlans.filter(d => d.verified && d.alias && !d.missing);
+    if (!targets.length) {
+      el("Interval").value = "0";
+      el("Summary").textContent = "无可查询设备。请先关联并核验 SSH 身份。"; return;
+    }
+    const token = epoch, next = new Map();
+    running = el("Scan").disabled = true;
+    el("Summary").textContent = `正在只读查询 ${targets.length} 台设备…`;
+    async function collect(d) {
+      const sample = {errors:[]};
+      for (const [operation,field] of [["get_ports","ports"],["get_lldp","neighbors"]]) {
+        if (token !== epoch) return;
+        try {
+          const result = await postJson(`/api/devices/${d.id}/query`, {revision:d.revision,operation});
+          if (result.device_id !== d.id || result.revision !== d.revision || result.stale ||
+              !Array.isArray(result.data?.[field])) throw Error("无效或过期的采集结果");
+          sample[field] = result.data[field];
+        } catch (err) {
+          sample.errors.push(`${operation==="get_ports"?"端口":"LLDP"}：${err.message}`);
+        }
+      }
+      next.set(d.id,sample);
+    }
+    try {
+      for (let i=0;i<targets.length && token===epoch;i+=4)
+        await Promise.all(targets.slice(i,i+4).map(collect));
+      if (token !== epoch) return;
+      samples = next;
+      physicalPorts.clear();
+      for (const [id,s] of samples) if (s.ports) physicalPorts.set(id,s.ports.map(p => p.name));
+      const success = [...samples.values()].filter(s => s.neighbors).length;
+      el("Summary").textContent = `${new Date().toLocaleTimeString()} · LLDP 成功 ${success}/${targets.length} · 未修改规划`;
+      if (!automatic) {
+        if (el("View").value === "plan") el("View").value = "actual";
+        document.getElementById("topoGroupSel").value = "all";
+      }
+      syncLinkChoices(); show();
+      if (!automatic) fitTopoToView();
+    } finally {
+      running = el("Scan").disabled = false;
+      schedule();
+    }
+  }
+  el("Scan").onclick = () => scan();
+  el("Interval").onchange = () => {
+    if (Number(el("Interval").value)) return scan();
+    schedule();
+  };
+  el("View").onchange = () => {
+    document.getElementById("topoGroupSel").value = "all";
+    show(); fitTopoToView();
+  };
+  return {reset,graph,actual:()=>el("View").value!=="plan"};
+})();

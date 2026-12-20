@@ -127,12 +127,16 @@ def parse(operation, text):
                 groups[-1]["members"].append(dict(port=port, selected={"S": True, "D": False}.get(state)))
         return {"groups": groups}
     if operation == "get_lldp":
-        _, rows = table(lines, ["localport", "remotedevice", "remoteportid"])
+        headers, rows = table(lines, ["localport", "remotedevice", "remoteportid"])
         neighbors = []
         for line in rows:
-            if line.lower().startswith("total"):
+            line = line.strip("| ")
+            if re.match(r"^total\b", line, re.I):
                 continue
-            local, peer, port, *_ = line.split()
+            cells = [c.strip() for c in line.split("|")] if "|" in line else line.split()
+            local, peer, port = (cells[headers.index(k)] for k in ("localport", "remotedevice", "remoteportid"))
+            if not all((local, peer, port)):
+                raise ValueError("incomplete LLDP row")
             neighbors.append(dict(local=local, system=peer, port=port))
         return {"neighbors": neighbors}
     if operation == "get_bgp_state":

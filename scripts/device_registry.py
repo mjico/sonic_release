@@ -61,11 +61,30 @@ def mapping(ports, links):
           and len(set(ports.values())) == len(ports), "角色端口必须有效且互不重复")
     for link in links:
         check(isinstance(link, dict) and set(link) == {"local", "port"}
+              and isinstance(link["local"], str) and isinstance(link["port"], str)
               and re.fullmatch(r"[\w.:-]+/[\w./:-]+", link["local"])
               and re.fullmatch(r"[\w./:-]{1,64}", link["port"]), "接线格式错误")
     for key in ("local", "port"):
         check(len({v[key] for v in links}) == len(links), "接线端点重复")
     return dict(ports=ports, links=links)
+
+
+def check_wires(rows):
+    """One record per cable, owned by one physical end. Reserve both ends."""
+    used = set()
+    for key, row in rows.items():
+        if not row["bound"]:
+            continue
+        for link in row["links"]:
+            peer, iface = link["local"].split("/", 1)
+            if peer.startswith("physical:"):
+                check(peer != key and peer in rows and rows[peer]["bound"], "对端物理设备未关联或指向自身")
+            elif ":" not in peer and peer != "host":
+                # Legacy bare node names use the same netns-first resolution as the canvas.
+                peer = "netns:" + peer
+            for end in ((key, link["port"]), (peer, iface)):
+                check(end not in used, f"接线端口已占用：{rows.get(end[0], {}).get('label', end[0])}/{end[1]}")
+                used.add(end)
 
 
 class Registry:
@@ -94,6 +113,7 @@ class Registry:
 
     def _save(self, rows):
         check(not self.error, self.error)
+        check_wires(rows)
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(rows, ensure_ascii=False), encoding="utf8")
@@ -130,6 +150,8 @@ class Registry:
 
     def change(self, action, key, body):
         with self.lock:
+            if action == "wire":
+                return self._wire(key, body)
             if action == "register":
                 check(set(body) <= {"alias", "label"}, "只接受显示名称与预置别名")
                 alias = body.get("alias") or ""
@@ -148,8 +170,48 @@ class Registry:
                     check(not self._public(d)["missing"], "设备身份已变化，请管理员核验")
                     d.update(mapping(body.get("ports", d["ports"]), body.get("links", d["links"])))
                 d["revision"] += 1
-            self._save({**self.rows, key: d})
+            rows = {**self.rows, key: d}
+            if action == "detach":
+                for name, row in list(rows.items()):
+                    kept = [l for l in row["links"] if not (l["local"].startswith(key + "/") or
+                            (key == name and l["local"].startswith("physical:")))]
+                    if kept != row["links"]:
+                        rows[name] = {**row, "links": kept, "revision": row["revision"] + int(name != key)}
+            self._save(rows)
+            d = rows[key]
             return dict(ok=True, device=self._public(d))
+
+    def _wire(self, key, body):
+        # Edits may move both endpoints. Check every revision before the single atomic write.
+        versions = body.get("versions")
+        check(isinstance(versions, dict), "缺少接线版本")
+        old, new = body.get("old"), body.get("new")
+        check(old is not None or new is not None, "缺少接线")
+        rows = dict(self.rows)
+        touched = set()
+        for item, adding in ((old, False), (new, True)):
+            if item is None:
+                continue
+            check(isinstance(item, dict) and set(item) == {"owner", "link"}, "接线格式错误")
+            owner, link = item["owner"], item["link"]
+            check(isinstance(owner, str) and (adding and old is not None or key == owner), "接线归属错误")
+            mapping({}, [link])
+            peer = link["local"].split("/", 1)[0]
+            for end in [owner] + ([peer] if peer.startswith("physical:") else []):
+                row = self._row(end, versions.get(end))
+                check(row["bound"] and (not adding or not self._public(row)["missing"]), "端点未关联或身份冲突")
+                touched.add(end)
+            links = list(rows[owner]["links"])
+            if adding:
+                links.append(link)
+            else:
+                check(link in links, "原接线已变化，请刷新")
+                links.remove(link)
+            rows[owner] = {**rows[owner], **mapping(rows[owner]["ports"], links)}
+        for end in touched:
+            rows[end] = {**rows[end], "revision": rows[end]["revision"] + 1}
+        self._save(rows)
+        return dict(ok=True)
 
     def snapshot(self):
         with self.lock:
@@ -169,12 +231,17 @@ class Registry:
                 target[key] = mapping(ref["ports"], ref["links"])
                 check(replace or not d["bound"] or all(d[k] == v for k, v in target[key].items()),
                       "设备已绑定其他接线，不能合并")
-            if validate_only or not (target or replace and self.has_bindings()):
+            if not (target or replace and self.has_bindings()):
                 return
             rows = dict(self.rows)
             for key, d in self.rows.items():
                 if key in target or replace and d["bound"]:
                     rows[key] = {**d, **target.get(key, {}), "bound": key in target, "revision": d["revision"] + 1}
+                    if key not in target:
+                        rows[key]["links"] = [l for l in d["links"] if not l["local"].startswith("physical:")]
+            if validate_only:
+                check_wires(rows)
+                return
             self._save(rows)
 
     def query(self, key, revision, operation, params=None, *, verify=False):
