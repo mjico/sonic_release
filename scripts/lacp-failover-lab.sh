@@ -1,15 +1,15 @@
 #!/bin/bash
 # 实验 A 进阶：LAG 持续流量负载分担与断线/恢复演练脚本
 # 用法（WSL Ubuntu root）：
-#   bash /mnt/d/sonic_relese/scripts/lacp-failover-lab.sh setup         # 1. 建拓扑(开 -g 日志 + L4 哈希)
-#   bash /mnt/d/sonic_relese/scripts/lacp-failover-lab.sh traffic-start # 2. 后台持续发流 (200 pkt/s, 32条UDP流)
-#   bash /mnt/d/sonic_relese/scripts/lacp-failover-lab.sh watch         # 3. 终端实时观察各口 pps 与总包数
-#   bash /mnt/d/sonic_relese/scripts/lacp-failover-lab.sh down1         # 4. 拔掉第1条线 (peer-eth0 down)
-#   bash /mnt/d/sonic_relese/scripts/lacp-failover-lab.sh down2         # 5. 拔掉第2条线 (peer-eth1 down, 全断)
-#   bash /mnt/d/sonic_relese/scripts/lacp-failover-lab.sh up1           # 6. 恢复第1条线 (peer-eth0 up)
-#   bash /mnt/d/sonic_relese/scripts/lacp-failover-lab.sh up2           # 7. 恢复第2条线 (peer-eth1 up, 恢复双线分担)
-#   bash /mnt/d/sonic_relese/scripts/lacp-failover-lab.sh traffic-stop  # 停止发流
-#   bash /mnt/d/sonic_relese/scripts/lacp-failover-lab.sh clean         # 清理全部实验进程与 netns
+#   bash /mnt/d/sonic_release/scripts/lacp-failover-lab.sh setup         # 1. 建拓扑(开 -g 日志 + L4 哈希)
+#   bash /mnt/d/sonic_release/scripts/lacp-failover-lab.sh traffic-start # 2. 后台持续发流 (200 pkt/s, 32条UDP流)
+#   bash /mnt/d/sonic_release/scripts/lacp-failover-lab.sh watch         # 3. 终端实时观察各口 pps 与总包数
+#   bash /mnt/d/sonic_release/scripts/lacp-failover-lab.sh down1         # 4. 拔掉第1条线 (peer-eth0 down)
+#   bash /mnt/d/sonic_release/scripts/lacp-failover-lab.sh down2         # 5. 拔掉第2条线 (peer-eth1 down, 全断)
+#   bash /mnt/d/sonic_release/scripts/lacp-failover-lab.sh up1           # 6. 恢复第1条线 (peer-eth0 up)
+#   bash /mnt/d/sonic_release/scripts/lacp-failover-lab.sh up2           # 7. 恢复第2条线 (peer-eth1 up, 恢复双线分担)
+#   bash /mnt/d/sonic_release/scripts/lacp-failover-lab.sh traffic-stop  # 停止发流
+#   bash /mnt/d/sonic_release/scripts/lacp-failover-lab.sh clean         # 清理全部实验进程与 netns
 
 set -euo pipefail
 

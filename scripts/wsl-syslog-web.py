@@ -2,7 +2,7 @@
 """
 WSL & 容器 通用网络实验台：接口监控 + 自定义发流器 + Syslog 查看器 (零依赖单文件版)
 用法（在 WSL Ubuntu root 下运行）：
-    python3 /mnt/d/sonic_relese/scripts/wsl-syslog-web.py
+    python3 /mnt/d/sonic_release/scripts/wsl-syslog-web.py
 然后在 Windows 浏览器打开：
     http://127.0.0.1:8765
 """

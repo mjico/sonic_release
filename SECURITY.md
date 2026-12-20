@@ -2,6 +2,6 @@
 
 实验工作台可操作 Docker、网络命名空间、路由及系统服务。请仅在可信的隔离实验环境使用，避免将管理端口暴露到公网或不可信网络。
 
-如果发现安全问题，请优先使用 GitHub 仓库 **Security → Report a vulnerability** 私下报告。若该入口未启用，可在 [Issues](https://github.com/mjico/sonic_relese/issues) 中仅请求维护者 `mjico.hu` 提供私密联系渠道，不要公开问题细节。
+如果发现安全问题，请优先使用 GitHub 仓库 **Security → Report a vulnerability** 私下报告。若该入口未启用，可在 [Issues](https://github.com/mjico/sonic_release/issues) 中仅请求维护者 `mjico.hu` 提供私密联系渠道，不要公开问题细节。
 
 私下报告时请附上提交版本、系统及部署方式、受影响的功能、预期与实际行为、影响范围和已脱敏的最小复现步骤。不要发送真实凭据、个人信息、生产拓扑或未脱敏的抓包文件。

@@ -11,8 +11,8 @@
 推荐 Ubuntu 24.04、Python 3.10+ 和 Git。Windows 用户先进入 WSL2 的 Ubuntu 终端。以下命令在 Linux 中运行：
 
 ```bash
-git clone https://github.com/mjico/sonic_relese.git
-cd sonic_relese
+git clone https://github.com/mjico/sonic_release.git
+cd sonic_release
 sudo bash install.sh
 sudo bash start-workbench.sh
 ```
@@ -24,6 +24,8 @@ sudo bash start-workbench.sh
 - 若克隆到 Windows 盘，安装后也可双击 `start-workbench.bat` / `stop-workbench.bat`（默认发行版 `Ubuntu-24.04`、端口 `8765`）。自定义环境可复制 `lab.env.example` 为 `lab.env`，修改后用 Linux 命令启停。
 
 ## 已安装版本如何更新
+
+原仓库已更名为 `mjico/sonic_release`，已有克隆无需重装或更改目录名。在原目录用 `git remote -v` 确认 `origin` 指向本项目；使用 HTTPS 的用户可执行 `git remote set-url origin https://github.com/mjico/sonic_release.git`。使用 SSH 的用户改用 `git@github.com:mjico/sonic_release.git`，指向个人 Fork 的 `origin` 不要修改。
 
 先保存实验模板、停止发流和抓包，确认没有运行中的测试、编译或升级。在原克隆目录执行 `git status`，确保没有需保留的未提交改动。然后执行 `git pull --ff-only`、`sudo bash restart-workbench.sh`，浏览器按 `Ctrl + F5`。重启可能中断实验进程，不等于保存运行状态。Windows 盘安装也可使用 `restart-workbench.bat`。从 ZIP 安装时请另解压到新目录，停止旧实例，检查配置后只启动一个实例。
 

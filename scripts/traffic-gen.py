@@ -4,17 +4,17 @@
 
 命令行示例（WSL Ubuntu root）：
   # 在 netns:sw 向 10.0.0.2:10000 发送 32 条 UDP 流，总速率 200 pps，同时在 netns:peer 启动接收吸收器
-  python3 /mnt/d/sonic_relese/scripts/traffic-gen.py \
+  python3 /mnt/d/sonic_release/scripts/traffic-gen.py \
       --tx-scope netns:sw --sink-scope netns:peer \
       --src-ip 10.0.0.1 --dst-ip 10.0.0.2 --dst-port 10000 \
       --flows 32 --pps 200 --size 128
 
   # 本机直接向某 IP 发单流 500 pps（不启动本地吸收器）
-  python3 /mnt/d/sonic_relese/scripts/traffic-gen.py \
+  python3 /mnt/d/sonic_release/scripts/traffic-gen.py \
       --tx-scope host --dst-ip 192.168.1.10 --dst-port 9999 --flows 1 --pps 500
 
   # 序号模式：每个源端口一条独立序号流，接收端统计丢包 / 重复乱序 / 最长中断，并每 0.5 秒写入 JSON
-  python3 /mnt/d/sonic_relese/scripts/traffic-gen.py \
+  python3 /mnt/d/sonic_release/scripts/traffic-gen.py \
       --tx-scope netns:Server1 --sink-scope netns:Server2 --dst-ip 10.100.0.12 --dst-port 9101 \
       --flows 4 --pps 200 --seq --stats-file /tmp/probe.json
 """
