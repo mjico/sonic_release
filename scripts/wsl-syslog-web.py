@@ -34,8 +34,10 @@ import lldp_lab
 import cmd_logger
 import lab_nodes
 import lab_test_center
+import device_registry
 import mclag_vs_lab as mclag_lab
 import sonic_app_build
+import sonic_issu
 
 TRAFFIC_GEN_SCRIPT = os.path.join(SCRIPT_DIR, "traffic-gen.py")
 LAB_A_SCRIPT = os.path.join(SCRIPT_DIR, "lacp-failover-lab.sh")
@@ -247,6 +249,7 @@ class MclagJobManager:
 
 MCLAG_JOBS = MclagJobManager()
 APP_BUILDS = sonic_app_build.AppBuildManager(sys.modules[__name__])
+ISSU_JOBS = sonic_issu.Manager()
 TEMPLATE_LOCK = threading.Lock()
 MCLAG_NODE_IDS = ({f"netns:{ns}" for ns in mclag_lab.LAB_NETNS}
                   | {f"docker:{leaf}" for leaf in mclag_lab.LEAVES}
@@ -1285,8 +1288,9 @@ INDEX_HTML = r"""<!DOCTYPE html>
               <button data-btab="ping">10. 🏓 Ping 连通性测试</button>
               <button data-btab="cmdlog">11. 📜 控制台与命令日志</button>
               <button data-btab="build">12. 🔧 编译与版本管理</button>
+              <button data-btab="issu">13. ♨️ ISSU 无损升级</button>
               <!-- 新功能页签按所属分层放入对应分组；测试中心始终排在最后一组末尾。 -->
-              <button data-btab="tests">13. 🧪 自动化测试中心</button>
+              <button data-btab="tests">14. 🧪 自动化测试中心</button>
             </div>
           </div>
         </div>
@@ -1294,8 +1298,10 @@ INDEX_HTML = r"""<!DOCTYPE html>
         <!--TEST_PANEL-->
         <!--LLDP_PANEL-->
         <!--BUILD_PANEL-->
+        <!--ISSU_PANEL-->
         <!-- Tab 1: Namespace -->
         <div class="btab-pane active" id="btab-ns">
+          <!--DEVICE_PANEL-->
           <div id="recoveryBanner" style="display:none;background:#fff7ed;border:1px solid #fdba74;border-radius:7px;padding:7px 10px;margin-bottom:8px;font-size:12.5px;line-height:1.6;">
             <span id="recoveryText"></span>
             <span class="row" style="margin-top:4px;">
@@ -2852,6 +2858,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
         applyTemplate(spec.uiTpl);
       }
       else applyRestoredUiState(res.ui_state);
+      await refreshPhysicalDevices();
       await fetchTopology();
       if (spec || !res.ui_state?.viewTransform) fitTopoToView(true);
       const tip = key === "lab_b_vs" ? " 双端 LACP 各选中两口，VLAN 20 已互通。可从 srv3 经 bond0 向 srv2 发流。" :
@@ -3740,6 +3747,17 @@ INDEX_HTML = r"""<!DOCTYPE html>
     return groups;
   }
 
+  // Render planned endpoints only in the canvas, never in local action selectors.
+  let physicalPlans = [];
+  function plannedNodes() {
+    return physicalPlans.map(d => ({
+      id:d.id, type:"physical", label:d.label, links:d.links,
+      status:d.missing ? "身份冲突" : !d.alias ? "离线规划" :
+        (d.simulated ? "模拟 SSH" : "真机只读") + (d.verified ? "" : "·待核验"),
+      ifaces:[...new Set([...Object.values(d.ports), ...d.links.map(l => l.port)])]
+        .map(ifname => ({ifname, planned:true}))
+    }));
+  }
   function renderTopologySvg() {
     const svg = document.getElementById("topoSvg");
     const hideHost = document.getElementById("hideIdleHostChk").checked;
@@ -3768,6 +3786,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
     const activeSet = compMap[groupSel.value] || null;
     const visibleNodes = activeSet ? baseNodes.filter(n => activeSet.has(n.id)) : baseNodes;
+    if (!activeSet) visibleNodes.push(...plannedNodes());
 
     if (!visibleNodes.length) {
       svg.removeAttribute("viewBox");
@@ -3819,6 +3838,15 @@ INDEX_HTML = r"""<!DOCTYPE html>
     });
 
     let htmlParts = [`<g id="topoViewport" transform="translate(${viewTransform.x},${viewTransform.y}) scale(${viewTransform.scale})">`];
+    for (const n of visibleNodes.filter(n => n.type === "physical")) {
+      for (const link of n.links) {
+        const src = ifaceAnchor[`${n.id}/${link.port}`];
+        const dst = ifaceAnchor[link.local] || ifaceAnchor[`netns:${link.local}`] || ifaceAnchor[`docker:${link.local}`];
+        if (!src || !dst || src.box === dst.box) continue;
+        const left = src.box.x < dst.box.x;
+        htmlParts.push(`<line x1="${src.box.x + (left ? NODE_W : 0)}" y1="${src.cy}" x2="${dst.box.x + (left ? 0 : NODE_W)}" y2="${dst.cy}" stroke="#b7791f" stroke-width="2" stroke-dasharray="5 5"><title>计划接线，未验证物理载波</title></line>`);
+      }
+    }
 
     // 1. 先画底层 veth 连线（自动识别「上下分层 Spine-Leaf-Host Clos 纵向连线」与「左右并排横向连线」）
     const vertBottomBuckets = {};
@@ -4030,7 +4058,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
       htmlParts.push(`<g class="topo-node-hdr" data-node="${escHtml(n.id)}">`);
       htmlParts.push(`<rect width="${b.w}" height="${HDR_H}" rx="9" fill="${hdrColor}"/>`);
       htmlParts.push(`<rect y="${HDR_H - 9}" width="${b.w}" height="9" fill="${hdrColor}"/>`);
-      htmlParts.push(`<text x="12" y="20" fill="#ffffff" font-size="13" font-weight="700" font-family="Consolas,monospace">${escHtml(n.id + aliasTxt)}</text>`);
+      const caption = n.type === "physical" ? `${n.status} · ${n.label.slice(0,12)}` : n.id + aliasTxt;
+      htmlParts.push(`<text x="12" y="20" fill="#ffffff" font-size="13" font-weight="700" font-family="Consolas,monospace">${escHtml(caption)}</text>`);
       if (frrOn) {
         htmlParts.push(`<rect x="${b.w - 46}" y="7" width="36" height="17" rx="5" fill="#12b886"/>`);
         htmlParts.push(`<text x="${b.w - 28}" y="19" text-anchor="middle" fill="#ffffff" font-size="10" font-weight="700" font-family="Consolas,monospace">FRR</text>`);
@@ -4049,7 +4078,11 @@ INDEX_HTML = r"""<!DOCTYPE html>
       }
       htmlParts.push(`</g>`);
 
-      if (!b.rows.length) {
+      if (n.type === "physical") {
+        const labels = b.rows.map(r => `${r.ifname} ⇢ ${n.links.find(l => l.port === r.ifname)?.local || "未规划对端"}`);
+        if (!labels.length) labels.push("请在物理设备面板规划接线");
+        labels.forEach((text, i) => htmlParts.push(`<text x="10" y="${HDR_H+18+i*ROW_H}" fill="#975a16" font-size="12">${escHtml(text.slice(0,36))}</text>`));
+      } else if (!b.rows.length) {
         htmlParts.push(`<text x="${b.w/2}" y="${HDR_H + 18}" text-anchor="middle" fill="#94a3b8" font-size="11">(无非回环网口)</text>`);
       } else {
         b.rows.forEach((r, idx) => {
@@ -4119,6 +4152,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     comps.forEach(cIds => { compMap[cIds.slice().sort().join(",")] = new Set(cIds); });
     const activeSet = compMap[groupSel.value] || null;
     const vis = activeSet ? baseNodes.filter(n => activeSet.has(n.id)) : baseNodes;
+    if (!activeSet) vis.push(...plannedNodes());
     if (!vis.length) return;
 
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
@@ -4277,6 +4311,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     else if (tabId === "mclag") mlRefresh(true);
     else if (tabId === "lldp") llPanel.refresh();
     else if (tabId === "build") buildTabOpen();
+    else if (tabId === "issu") issuTabOpen();
     else if (tabId === "tests") testTabOpen();
   }
 
@@ -5572,6 +5607,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     ["MCLAG", "M-LAG 双活实验操作"],
     ["APP_BUILD", "组件编译与热更"],
     ["IMAGE_BUILD", "VS 镜像打包"],
+    ["ISSU", "ISSU 无损升级"],
     ["", "✖ 全部（清除筛选）"],
   ]) {
     if (word) document.getElementById("cmdLogSuggestions")?.append(new Option(hint, word));
@@ -6047,7 +6083,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
         group.label = backup ? "自动备份与快照" : "我的实验";
         group.dataset.customTpls = "1";
         for (const t of list.filter(t => !!t.is_auto_backup === backup)) {
-          group.appendChild(new Option(`${t.name} · ${t.node_count} 节点 / ${t.link_count} 线`, "saved:" + t.id));
+          const planned = t.physical_count ? ` + ${t.physical_count} 物理引用` : "";
+          group.appendChild(new Option(`${t.name} · ${t.node_count} 节点 / ${t.link_count} 线${planned}`, "saved:" + t.id));
         }
         if (group.children.length) tplSelect.appendChild(group);
       }
@@ -6086,6 +6123,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       await refreshSavedTemplates(res.id);
       hideTopoError();
       templateStatus(`✓ 已保存《${res.name}》：${res.node_count} 个节点、${res.link_count} 条连线。` +
+        (res.physical_count ? ` 另含 ${res.physical_count} 个物理引用（仅规划）。` : "") +
         (res.lab_c ? " 实验 C 部分按标准配置重建，不保存运行中的故障及临时改动。" : ""));
       const headerLine = `# 模板《${res.name}》(${res.node_count}节点 / ${res.link_count}连线) 已保存至: ${res.sh_path}`;
       showCmdEcho(`✅ 已保存拓扑模板《${res.name}》（生成的重建命令明细）`, [headerLine, ...(res.cmds || [])]);
@@ -6140,6 +6178,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       });
       if (!onlyNodes) {
         setTestCases([]);
+        await refreshPhysicalDevices();
         if (Object.keys(nodePositions).length > 0) {
           pushCanvasHistory(JSON.parse(JSON.stringify(nodePositions)), { ...viewTransform }, "清空拓扑前");
         }
@@ -6452,7 +6491,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     let h = `<div class="ml-box-head">🖥️ Server1 bond0（802.3ad 双归） <span class="ml-hint">在用聚合组 ${mlE(bond.active_aggregator ?? "-")}</span></div>
       <table class="ml-table"><thead><tr><th>成员</th><th>链路</th><th>聚合组</th><th>LACP 对端</th><th>转发</th></tr></thead><tbody>`;
     slaves.forEach(([n, s]) => {
-      const inUse = s.mii === "up" && String(s.aggregator) === String(bond.active_aggregator);
+      const inUse = s.mii === "up" && bond.active_aggregator != null && s.aggregator === bond.active_aggregator;
       h += `<tr><td>${mlE(n)} → ${mlE(leafOf(n))}</td><td>${mlTag(s.mii || "-", s.mii === "up" ? "ok" : "bad")}</td><td>${mlE(s.aggregator ?? "-")}</td>
         <td>${mlE(mlMacName(st, s.partner_mac))}</td><td>${inUse ? mlTag("转发中", "ok") : mlTag("不转发", "warn")}</td></tr>`;
     });
@@ -6778,9 +6817,11 @@ INDEX_HTML = r"""<!DOCTYPE html>
   document.getElementById("mlDiffOnlyChk").addEventListener("change", mlRenderDb);
   document.getElementById("mlDbFilter").addEventListener("input", mlRenderDb);
 
+  /*DEVICE_JS*/
   /*TEST_JS*/
   /*LLDP_JS*/
   /*BUILD_JS*/
+  /*ISSU_JS*/
   // 启动加载
   initSortableTables();
   syncUndoStorageAndBtn();
@@ -6818,6 +6859,14 @@ INDEX_HTML = INDEX_HTML.replace("<!--LLDP_PANEL-->", ll_markup).replace("/*LLDP_
 with open(os.path.join(SCRIPT_DIR, "build_panel.html"), encoding="utf-8") as panel_file:
     ab_markup, ab_script = panel_file.read().split("<!--BUILD_JS-->")
 INDEX_HTML = INDEX_HTML.replace("<!--BUILD_PANEL-->", ab_markup).replace("/*BUILD_JS*/", ab_script)
+with open(os.path.join(SCRIPT_DIR, "issu_panel.html"), encoding="utf-8") as panel_file:
+    issu_markup, issu_script = panel_file.read().split("<!--ISSU_JS-->")
+INDEX_HTML = INDEX_HTML.replace("<!--ISSU_PANEL-->", issu_markup).replace("/*ISSU_JS*/", issu_script)
+
+
+with open(os.path.join(SCRIPT_DIR, "device_panel.html"), encoding="utf-8") as panel_file:
+    device_markup, device_script = panel_file.read().split("<!--DEVICE_JS-->")
+INDEX_HTML = INDEX_HTML.replace("<!--DEVICE_PANEL-->", device_markup).replace("/*DEVICE_JS*/", device_script)
 
 
 class WorkbenchHandler(BaseHTTPRequestHandler):
@@ -6848,8 +6897,18 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+        elif parsed.path == "/api/devices":
+            if not self._local_device_request():
+                self._send_json({"ok": False, "error": "请从本机 localhost 访问设备管理"}, 403)
+                return
+            self._send_json(self.server.devices.status())
         elif parsed.path == "/api/tests/status":
             self._send_json(self.server.tests.status(assess_catalog=params.get("assess") == ["1"]))
+        elif parsed.path == "/api/issu/status":
+            try:
+                self._send_json(ISSU_JOBS.status())
+            except Exception as exc:
+                self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
         elif parsed.path == "/api/app-build/status":
             try:
                 app_id = params.get("app", ["iccpd"])[0] or "iccpd"
@@ -6979,20 +7038,97 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         else:
             self.send_error(HTTPStatus.NOT_FOUND, "Not Found")
 
+    def _local_device_request(self):
+        host = self.headers.get("Host", "").lower()
+        return (self.client_address[0] in ("127.0.0.1", "::1")
+                and host in {f"{addr}:{self.server.server_port}" for addr in ("127.0.0.1", "localhost", "[::1]")}
+                and self.headers.get("Origin", "http://" + host) == "http://" + host
+                and self.headers.get("Sec-Fetch-Site", "same-origin") in ("same-origin", "none"))
+
+    def _devices_post(self, path):
+        if not self._local_device_request():
+            self._send_json({"ok": False, "error": "仅允许本机同源设备请求"}, 403)
+            return
+        try:
+            if self.headers.get_content_type() != "application/json" or int(self.headers.get("Content-Length", 0)) > 65536:
+                raise ValueError("请发送不超过 64 KiB 的 JSON")
+            body = self._read_json_body()
+            if not isinstance(body, dict):
+                raise ValueError("需要 JSON 对象")
+            match = re.fullmatch(r"/api/devices/(physical:[a-z0-9_-]+)/(verify|query|bind|detach)", path)
+            if not match and path != "/api/devices":
+                raise ValueError("未知设备操作")
+            key, action = match.groups() if match else ("", "register")
+            devices, tests = self.server.devices, self.server.tests
+            if action in ("query", "verify"):
+                op = "get_version" if action == "verify" else body["operation"]
+                result = devices.query(key, body["revision"], op, body.get("params"), verify=action == "verify")
+            else:
+                with tests.lock:
+                    if (tests.inflight or tests.job.get("running") or ISSU_JOBS.running()
+                            or MCLAG_JOBS.running() or APP_BUILDS.running() or tests.pending.exists()):
+                        raise device_registry.DeviceError("工作台忙或有待恢复任务，暂不能变更设备")
+                    result = devices.change(action, key, body)
+        except Exception as exc:
+            code = getattr(exc, "code", "INVALID")
+            status = {"INVALID": 400, "NOT_FOUND": 404, "CONFLICT": 409, "TIMEOUT": 504}.get(code, 502)
+            self._send_json({"ok": False, "data": None, "code": code,
+                             "error": str(exc) if not isinstance(exc, OSError) else "设备服务不可用",
+                             "retryable": status == 504}, status)
+        else:
+            self._send_json(result)
+
     def do_POST(self):
         path = urlparse(self.path).path
+        if path == "/api/devices" or path.startswith("/api/devices/"):
+            self._devices_post(path)
+            return
         tests = self.server.tests
-        if path.startswith("/api/tests/"):
+        if path.startswith(("/api/tests/", "/api/issu/")):
             try:
                 if self.headers.get_content_type() != "application/json":
                     raise ValueError("需要 JSON 请求")
-                result = tests.request(path.split("/")[-1], self._read_json_body())
+                body = self._read_json_body()
+                if not isinstance(body, dict):
+                    raise ValueError("需要 JSON 对象")
+                action = path.split("/", 3)[-1]
+                if path.startswith("/api/tests/"):
+                    if action == "start" and self.server.devices.has_bindings() and not self._local_device_request():
+                        raise ValueError("有物理绑定时仅允许本机同源测试")
+                    result = tests.request(action, body)
+                elif action == "start":
+                    # Serialize admission with test starts and the inflight counter.
+                    with tests.lock:
+                        if self.server.devices.has_bindings():
+                            raise ValueError("存在物理绑定，禁止 ISSU 升级")
+                        if (tests.pending.exists() or tests.job.get("running") or tests.inflight
+                                or TEMPLATE_LOCK.locked() or MCLAG_JOBS.running()
+                                or APP_BUILDS.running() or ISSU_JOBS.running()):
+                            self._send_json({"ok": False, "error": "工作台正忙或有待恢复的测试备份，无法启动 ISSU"},
+                                            HTTPStatus.CONFLICT)
+                            return
+                        tests._idle()
+                        result = ISSU_JOBS.request(action, body)
+                elif action in ("preflight", "stop", "resume"):
+                    result = ISSU_JOBS.request(action, body)
+                else:
+                    raise ValueError("未知 ISSU 操作")
             except Exception as exc:
                 self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
             else:
                 self._send_json(result)
             return
         with tests.lock:
+            if self.server.devices.has_bindings():
+                if path.startswith("/api/mclag/") or path in ("/api/template/init", "/api/topo/recovery"):
+                    self._send_json({"ok": False, "error": "请先解除物理绑定再执行专用编排或自动重建"}, 409)
+                    return
+                if path in ("/api/topo/clear", "/api/topo/templates/load") and not self._local_device_request():
+                    self._send_json({"ok": False, "error": "仅允许本机操作物理引用"}, 403)
+                    return
+            if ISSU_JOBS.running() and path != "/api/lldp/status":
+                self._send_json({"ok": False, "error": "ISSU 升级中，请等待任务结束"}, HTTPStatus.CONFLICT)
+                return
             internal = tests.internal(self)
             if tests.job.get("running") and tests.job["mode"] != "read" and not internal:
                 self._send_json({"ok": False, "error": "测试运行中，请先在自动化测试中心停止测试"}, HTTPStatus.CONFLICT)
@@ -7294,18 +7430,21 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 if self.server.tests.internal(self) and str(body.get("name", "")).startswith("lab-nodes-smoke"):
                     body["name"] += "-" + self.server.tests.job["id"]
                 lab_test_center.validate_custom((body.get("ui_state") or {}).get("testCases", []))
+                ui = dict(body.get("ui_state") or {})
+                ui["device_bindings"] = [] if body.get("only_nodes") else self.server.devices.snapshot()
                 self._send_json(topo_builder.save_topology_template(
                     str(body.get("name", "")),
                     only_nodes=body.get("only_nodes"),
-                    ui_state=body.get("ui_state"),
+                    ui_state=ui,
                 ))
             elif parsed.path == "/api/topo/templates/load":
                 clear_first = bool(body.get("clear_first", True))
                 res = topo_builder.load_topology_template(
                     str(body.get("id", "")),
                     clear_first=clear_first,
-                    current_ui_state=body.get("current_ui_state"),
+                    current_ui_state=dict(body.get("current_ui_state") or {}, device_bindings=self.server.devices.snapshot()),
                     clear_fn=clear_experiment,
+                    devices=self.server.devices if self._local_device_request() else None,
                 )
                 if res.get("lab_c"):
                     res["job"] = mclag_lab_action("setup")["job"]
@@ -7318,11 +7457,14 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 self._send_json(topo_builder.recover_topology(str(body.get("action", ""))))
             elif parsed.path == "/api/topo/clear":
                 only_nodes = body.get("only_nodes")
+                ui = dict(body.get("ui_state") or {}, device_bindings=self.server.devices.snapshot())
                 res = clear_experiment(
                     only_nodes=only_nodes,
                     auto_backup=body.get("auto_backup", True) is not False,
-                    ui_state=body.get("ui_state"),
+                    ui_state=ui,
                 )
+                if not only_nodes:
+                    self.server.devices.restore([], True)
                 self._send_json(res)
             elif parsed.path == "/api/mclag/lab":
                 self._send_json(mclag_lab_action(str(body.get("action", ""))))
@@ -7362,7 +7504,9 @@ def main():
     plat_str = "Windows WSL2" if lab_config.is_wsl() else "Native Linux"
     prot_ifs = ", ".join(sorted(lab_config.get_protected_host_ifaces()))
     server = ThreadingHTTPServer((args.host, args.port), WorkbenchHandler)
-    server.tests = lab_test_center.Center(sys.modules[__name__], args.port)
+    server.tests = lab_test_center.Center(sys.modules[__name__], server.server_port)
+    server.devices = device_registry.Registry(allow_ssh=server.server_address[0] == "127.0.0.1")
+    server.tests.devices = server.devices
     APP_BUILDS.tests = server.tests
     topo_builder.SNAPSHOT_EXCLUDE = set(MCLAG_NODE_IDS)
     threading.Thread(target=topo_builder.snapshot_worker, name="auto-snapshot", daemon=True).start()

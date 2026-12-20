@@ -22,6 +22,7 @@ if _THIS_DIR not in sys.path:
 import lab_config
 import cmd_logger
 import lab_nodes
+import device_adapter
 import sonic_node_cfg as sonic_cfg
 
 SAFE_NAME_RE = re.compile(r"^[a-zA-Z0-9_.:-]+$")
@@ -1512,16 +1513,9 @@ def run_ping_test(scope: str, target_ip: str, count: int = 3, src_ip: str = "") 
 
 def console_prefix(scope: str, mode: str = "auto") -> list[str]:
     """auto：sonic 节点进容器（show / config / vtysh），其余走节点命名空间；netns：用 WSL 工具；container：进容器自身"""
-    kind = lab_nodes.node_kind(scope)
-    if mode == "container" or (mode in ("", "auto") and kind == "sonic"):
-        if not scope.startswith("docker:"):
-            raise ValueError("只有容器节点能选「容器内执行」")
-        if kind == "sonic":
-            lab_nodes.sonic_target(scope)
-        return ["docker", "exec", scope.split(":", 1)[1]]
-    if mode not in ("", "auto", "netns"):
+    if mode not in ("", "auto", "netns", "container"):
         raise ValueError(f"未知的执行方式: {mode}")
-    return scope_prefix(scope)
+    return device_adapter.local(scope).prefix({"netns": "network", "container": "container"}.get(mode, "console"))
 
 
 def run_console_cmd(scope: str, raw_cmd: str, timeout: float = 15.0, mode: str = "auto") -> dict:
@@ -2650,6 +2644,7 @@ def list_saved_templates() -> dict:
                 "id": tid,
                 "name": meta.get("name", tid),
                 "node_count": meta.get("node_count", 0),
+                "physical_count": len((meta.get("ui_state") or {}).get("device_bindings", [])),
                 "link_count": meta.get("link_count", 0),
                 "nodes_preview": meta.get("nodes_preview", ""),
                 "node_ids": meta.get("node_ids", []),
@@ -2690,6 +2685,8 @@ def save_topology_template(
     import mclag_vs_lab
     lab_c = bool((not only_nodes or SNAPSHOT_EXCLUDE.intersection(only_nodes)) and mclag_vs_lab.lab_containers())
     if lab_c:
+        if (ui_state or {}).get("device_bindings"):
+            raise ValueError("实验 C 专用模板不支持物理引用，请先解除关联再保存或清空")
         selected = set(only_nodes or [n["id"] for n in discover_topology()["nodes"]])
         only_nodes = sorted((selected - SNAPSHOT_EXCLUDE) | {"host"})
     bundle = _export_bundle(only_nodes, persist)
@@ -2705,7 +2702,7 @@ def save_topology_template(
         and (allowed is None or lk["a"]["node"] in allowed or lk["b"]["node"] in allowed)
     ]
 
-    if not ns_nodes and not sel_links and not lab_c:
+    if not ns_nodes and not sel_links and not lab_c and not (ui_state or {}).get("device_bindings"):
         raise ValueError("当前没有可保存的自定义实验节点或连线")
     for lk in topo["links"]:
         a, b = lk["a"]["node"], lk["b"]["node"]
@@ -2739,10 +2736,13 @@ def save_topology_template(
 
     # 若仅保存分组，过滤只保留相关的 nodePositions
     clean_ui = dict(ui_state or {})
+    physical_ids = {d["id"] for d in clean_ui.get("device_bindings", [])}
+    if not physical_ids:
+        clean_ui.pop("device_bindings", None)
     if isinstance(clean_ui.get("nodePositions"), dict):
         clean_ui["nodePositions"] = {
             k: v for k, v in clean_ui["nodePositions"].items()
-            if k in node_ids or k == "host"
+            if k in node_ids or k in physical_ids or k == "host"
         }
     if isinstance(clean_ui.get("monitored"), list):
         clean_ui["monitored"] = [m for m in clean_ui["monitored"] if m.get("scope") in node_ids + ["host"]]
@@ -2786,6 +2786,7 @@ def save_topology_template(
         "id": tpl_id,
         "name": disp_name,
         "node_count": len(node_ids),
+        "physical_count": len(physical_ids),
         "link_count": link_count,
         "lab_c": lab_c,
         "sh_path": sh_path,
@@ -2811,7 +2812,7 @@ def clear_topology(
 
     # 清空前自动生成后悔药快照！
     backed_up = False
-    if auto_backup and (target_ns_nodes or target_ctr):
+    if auto_backup and (target_ns_nodes or target_ctr or (ui_state or {}).get("device_bindings")):
         try:
             save_topology_template(
                 name="🕒 [自动备份] 上次清空前快照",
@@ -2822,7 +2823,7 @@ def clear_topology(
             )
             backed_up = True
         except Exception as exc:
-            if target_ns_nodes or any(n.get("managed") for n in topo["nodes"]):
+            if target_ns_nodes or (ui_state or {}).get("device_bindings") or any(n.get("managed") for n in topo["nodes"]):
                 raise RuntimeError(f"备份失败，未清空拓扑：{exc}") from exc
 
     cmds: list[str] = []
@@ -2924,7 +2925,7 @@ def check_template_names(names, clear_first, recovery=False):
 
 
 def load_topology_template(tpl_id: str, clear_first: bool = True, current_ui_state: dict | None = None,
-                           clear_fn=None, recovery=False, private_dir="") -> dict:
+                           clear_fn=None, recovery=False, private_dir="", devices=None) -> dict:
     _ensure_tpl_dir()
     tid = _check_name(tpl_id, "模板 ID")
     json_path = os.path.join(private_dir or TEMPLATES_DIR, f"{tid}.json")
@@ -2935,6 +2936,13 @@ def load_topology_template(tpl_id: str, clear_first: bool = True, current_ui_sta
         meta = json.load(f)
 
     script_text = meta.get("script", "")
+    refs = (meta.get("ui_state") or {}).get("device_bindings", [])
+    if refs and devices is None:
+        raise ValueError("含物理引用的模板须从工作台核对后恢复")
+    if devices is not None:
+        devices.restore(refs, clear_first, validate_only=True)
+        if meta.get("lab_c") and (refs or (not clear_first and devices.has_bindings())):
+            raise ValueError("实验 C 专用编排不能与物理设备绑定混用")
     if not script_text.strip():
         raise ValueError("该模板脚本内容为空")
 
@@ -2976,13 +2984,16 @@ def load_topology_template(tpl_id: str, clear_first: bool = True, current_ui_sta
         err = (proc.stderr or proc.stdout or "脚本执行失败").strip()
         raise RuntimeError(f"模板恢复执行出错:\n{err[-1200:]}")
 
+    commands = extracted + _after_template_containers(specs)
+    if devices is not None:
+        devices.restore(refs, clear_first)
     return {
         "ok": True,
         "id": tid,
         "name": meta.get("name", tid),
         "ui_state": meta.get("ui_state") or {},
         "lab_c": bool(meta.get("lab_c")),
-        "cmds": extracted + _after_template_containers(specs),
+        "cmds": commands,
         "output": (proc.stdout or "").strip()[-1500:],
     }
 
@@ -3067,15 +3078,15 @@ def snapshot_worker():
 
 
 def _boot_marker() -> str:
-    """WSL 虚拟机重启时 btime 变；只重启发行版时 btime 不变，但 1 号进程的启动时刻会变"""
+    """boot_id 不受 WSL 校时影响；PID 1 的启动 tick 区分同一内核下的发行版重启。"""
     try:
-        with open("/proc/stat", "r", encoding="utf-8") as f:
-            btime = next((ln.split()[1] for ln in f if ln.startswith("btime ")), "")
+        with open("/proc/sys/kernel/random/boot_id", "r", encoding="utf-8") as f:
+            boot_id = f.read().strip()
         with open("/proc/1/stat", "r", encoding="utf-8") as f:
             start = f.read().rsplit(")", 1)[1].split()[19]
     except (OSError, IndexError):
         return ""
-    return f"{btime}-{start}"
+    return f"{boot_id}:{start}"
 
 
 def _snapshot_path() -> str:

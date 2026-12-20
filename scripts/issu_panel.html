@@ -1,0 +1,367 @@
+<div class="btab-pane" id="btab-issu">
+  <style>
+    #btab-issu { color:var(--navy); font-size:12.5px; line-height:1.65; overflow-wrap:anywhere }
+    #btab-issu [hidden] { display:none!important }
+    #btab-issu .iu-row { display:flex; flex-wrap:wrap; align-items:center; gap:7px 10px }
+    #btab-issu .iu-push { margin-left:auto }
+    #btab-issu .iu-card { background:white; border:1px solid var(--border); border-radius:8px; padding:10px 12px; margin-top:9px }
+    #btab-issu .iu-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr)); gap:0 10px }
+    #btab-issu strong { font-size:14px }
+    #btab-issu .iu-note { color:var(--muted); font-size:12px }
+    #btab-issu .iu-risk { background:#fffbeb; color:#92400e; padding:6px 10px; border-left:3px solid #f59e0b; margin:9px 0 }
+    #btab-issu .iu-label { background:#edf4fb; color:#22558b; padding:2px 9px; border-radius:14px; font-weight:600 }
+    #btab-issu .iu-good { color:#047857 }
+    #btab-issu .iu-bad { color:#b91c1c }
+    #btab-issu label, #btab-issu select { max-width:100% }
+    #btab-issu .iu-scroll { overflow:auto; max-height:240px; margin:6px 0 }
+    #btab-issu table { border-collapse:collapse; width:100%; font-size:12px }
+    #btab-issu td, #btab-issu th { text-align:left; padding:5px 7px; border-bottom:1px solid #e2e8f0 }
+    #btab-issu th { background:#f1f5f9; white-space:nowrap }
+    #btab-issu ol { padding-left:22px; margin:5px 0 }
+    #btab-issu pre { background:#102239; color:#e0f2fe; font:12px/1.6 Consolas,monospace; max-height:240px; overflow:auto; white-space:pre-wrap; padding:10px; border-radius:6px; margin:7px 0 0 }
+  </style>
+  <div class="iu-row">
+    <strong>ISSU 升级实验室</strong><span class="iu-label">SONiC VS</span>
+    <a href="/docs/#sec-issu" target="_blank" rel="noopener">ISSU 操作与限制</a>
+    <span class="iu-note">预检 → 确认 → 执行 → 验证</span>
+    <button class="iu-push" id="issu-build">编译与版本</button>
+    <button id="issu-tests">自动测试</button>
+    <button id="issu-log">系统日志</button>
+    <button id="issu-refresh">刷新状态</button>
+  </div>
+  <div class="iu-card">
+    <div class="iu-row">
+      <label>范围 <select id="issu-mode"><option value="single">单节点</option><option value="rolling">M-LAG 双机滚动</option></select></label>
+      <label>节点 <select id="issu-node"></select></label>
+      <label>对象 <select id="issu-app">
+        <option value="orchagent">orchagent · SWSS</option><option value="teamd">teamd · LACP</option>
+        <option value="iccpd">iccpd · ICCP</option><option value="mclagsyncd">mclagsyncd · M-LAG</option>
+        <option value="bgpd">bgpd · BGP</option><option value="image">整机镜像</option>
+      </select></label>
+      <label>操作 <select id="issu-action"><option value="rehearsal">演练</option><option value="upgrade">版本升级</option><option value="cold">冷启动对照</option>
+        <option value="baseline" hidden disabled>P2 · 60 秒基线 × 3（不升级）</option>
+        <option value="drain" hidden disabled>P3 · 双机排空恢复 × 3 轮（不升级）</option>
+        <option value="cycle" hidden disabled>P4 · 备机换版与回退（冷重启两次）</option>
+      </select></label>
+      <label hidden id="issu-images">目标镜像 <select id="issu-tag"></select></label>
+      <label hidden id="issu-pause-wrap"><input id="issu-pause" type="checkbox" checked> 首台完成后暂停</label>
+    </div>
+    <div class="iu-risk">
+      <b>仅限实验环境。</b>演练也可能重启进程，引起协议重连或丢包。组件热重启不等于整机无损升级，VS 探测不能证明硬件零丢包。
+      <div>选择「M-LAG 双机滚动」和 orchagent 可运行 P2 基线、P3 排空恢复。</div>
+      <div id="issu-risk"></div>
+    </div>
+    <div class="iu-row">
+      <button class="primary" id="issu-check" disabled>运行预检</button>
+      <span id="issu-ready" role="status">等待预检</span>
+      <button class="teal iu-push" id="issu-start" disabled>确认并执行…</button>
+    </div>
+    <div class="iu-bad" role="alert" id="issu-error"></div>
+    <div class="iu-bad" role="alert" id="issu-offline"></div>
+    <div class="iu-grid" id="issu-preview" hidden>
+      <div><b>检查项</b><div class="iu-scroll" id="issu-checks"></div></div>
+      <div><b>执行顺序 · </b><span id="issu-order"></span>
+        <div class="iu-scroll" id="issu-versions"></div><ol id="issu-plan"></ol>
+      </div>
+    </div>
+  </div>
+  <div class="iu-card">
+    <div class="iu-row">
+      <strong>任务监控</strong><span class="iu-label" id="issu-state" role="status">暂无任务</span>
+      <span id="issu-phase" class="iu-note"></span>
+      <button class="iu-push" id="issu-resume" disabled>继续</button>
+      <button id="issu-stop" disabled>停止…</button>
+      <button id="issu-export" disabled>导出报告 JSON</button>
+      <button id="issu-export-html" disabled>导出报告 HTML</button>
+    </div>
+    <div id="issu-scope" class="iu-note">实验 C 仅验证 Server1 ↔ Spine，双向各 16 流。</div>
+    <b id="issu-kind"></b>
+    <div class="iu-bad" id="issu-failure"></div>
+    <div class="iu-grid">
+      <div><b>实时流量</b><div class="iu-scroll" id="issu-live"></div></div>
+      <div><b>双机健康</b><div class="iu-scroll" id="issu-health"></div></div>
+    </div>
+    <b>分阶段丢包</b>
+    <div class="iu-scroll" id="issu-phases"></div>
+    <b>执行结果</b>
+    <div class="iu-scroll" id="issu-results"></div>
+    <pre id="issu-logs" aria-label="任务日志">等待任务日志…</pre>
+  </div>
+  <details class="iu-card"><summary>历史记录</summary><div id="issu-history" class="iu-scroll"></div></details>
+</div>
+<!--ISSU_JS-->
+  function issuTabOpen() { return issuPanel.refresh(); }
+  const issuPanel = (() => {
+    const el = key => document.getElementById("issu-" + key);
+    const fields = ["mode", "node", "app", "action", "tag", "pause"].map(el);
+    let status = null, preview = null, busy = false, online = false, timer;
+    const active = () => status?.job?.running || status?.job?.paused;
+    const text = value => typeof value === "object" && value !== null ? JSON.stringify(value) : String(value ?? "—");
+    const verdict = ok => ok === true ? "通过" : ok === false ? "未通过" : "待定";
+
+    function table(key, headers, rows) {
+      const target = el(key);
+      target.replaceChildren();
+      if (!rows.length) return;
+      const t = document.createElement("table");
+      const head = t.createTHead().insertRow();
+      for (const h of headers) head.appendChild(document.createElement("th")).textContent = h;
+      const body = t.createTBody();
+      for (const values of rows) {
+        const row = body.insertRow();
+        for (const value of values) {
+          const cell = row.insertCell();
+          cell.textContent = text(value);
+          if (value === "通过" || value === "未通过") cell.className = value === "通过" ? "iu-good" : "iu-bad";
+        }
+      }
+      target.append(t);
+    }
+
+    function options(key, values, empty) {
+      const select = el(key), old = select.value;
+      select.replaceChildren(...values.map(v => new Option(v, v)));
+      if (!values.length) select.add(new Option(empty, ""));
+      if (values.includes(old)) select.value = old;
+    }
+
+    const diagnostic = action => action === "baseline" || action === "drain";
+    const supportsDiagnostics = p => p.mode === "rolling" && p.app === "orchagent";
+
+    function request() {
+      const mode = el("mode").value, app = el("app").value;
+      const action = el("action").value;
+      return {mode, node: el("node").value, app, action,
+        strategy: mode === "rolling" && app === "orchagent" && ["cycle","upgrade"].includes(action) ? "cold-roll" : "",
+        tag: app === "image" ? el("tag").value : "", pause: mode === "rolling" && !diagnostic(action) && action !== "cycle" && el("pause").checked};
+    }
+
+    const capability = {
+      image: "镜像仅供预检：实验 C 尚未验证运行配置恢复，不能安全替换容器。",
+      orchagent: "SWSS 热重启需要验证状态恢复与对账。",
+      teamd: "热启动依赖 LACPDU 保存目录以及 teamd 的热启动支持。",
+      iccpd: "SIGUSR1 退出不能证明对端收到通知，仍需核对双机同步和业务流量。",
+      mclagsyncd: "缺少热启动状态对账机制，不支持无损热更。",
+      bgpd: "BGP GR 协商成功不代表 VS 能保留转发状态，当前没有独立升级产物。"
+    };
+
+    function controls() {
+      const p = request(), image = p.app === "image", diag = diagnostic(p.action);
+      el("action").querySelector('[value="upgrade"]').textContent = supportsDiagnostics(p)
+        ? "P5 · 双机滚动升级（逐台冷重启）" : "版本升级";
+      for (const opt of el("action").options) {
+        if (diagnostic(opt.value) || opt.value === "cycle") opt.disabled = opt.hidden = !supportsDiagnostics(p);
+      }
+      el("images").hidden = !image;
+      el("pause-wrap").hidden = p.mode !== "rolling" || diag || p.action === "cycle";
+      el("risk").textContent = [
+        diag ? "仅验证本项，不升级，不代表升级通过。" : p.strategy
+          ? "路线 A：冷重启原 Leaf 容器并恢复配置，单归业务会中断，Server1 仍可能丢包。"
+          : capability[p.app],
+        p.action === "cold" ? "冷启动会中断业务。" : "",
+        p.mode === "rolling" ? "核对对端、冗余链路和实际执行顺序，确认单台可承载流量。" : ""
+      ].join(" ");
+      for (const field of fields) field.disabled = busy || !!active();
+      el("refresh").disabled = busy;
+      el("check").disabled = busy || !online || active() || !p.node || (image && !p.tag) || (diag && !supportsDiagnostics(p));
+      el("start").disabled = el("check").disabled || !preview?.ready || !preview.token;
+      el("stop").disabled = busy || !online || !active() || status.job.id == null;
+      el("resume").disabled = el("stop").disabled || !status.job.paused;
+      el("resume").hidden = diagnostic(status?.job?.options?.action) || (!active() && diag);
+      el("export-html").disabled = el("export").disabled = !status;
+    }
+
+    function reset() {
+      preview = null;
+      el("preview").hidden = true;
+      el("ready").textContent = "等待预检";
+      el("ready").className = "";
+      el("error").textContent = "";
+      controls();
+    }
+
+    function showPreview(data) {
+      preview = data;
+      el("preview").hidden = false;
+      const ready = data.ready && data.token;
+      el("ready").textContent = ready ? "预检通过，请核对执行计划" : "不可执行，请检查预检结果";
+      el("ready").className = ready ? "iu-good" : "iu-bad";
+      table("checks", ["项目", "状态", "说明"], data.checks.map(c => [c.name, verdict(c.ok), c.detail]));
+      el("order").textContent = data.order.join(" → ") || "未确定";
+      table("versions", ["节点", "当前版本", "目标版本"], data.versions.map(v => [v.node, v.current, v.target]));
+      el("plan").replaceChildren(...data.plan.map(step => {
+        const li = document.createElement("li");
+        li.textContent = step;
+        return li;
+      }));
+    }
+
+    const counters = t => [t.phase, t.sent, t.received, t.lost, t.duplicates];
+    const columns = ["阶段", "发送", "接收", "丢包", "重复"];
+
+    function monitor(j) {
+      const live = j?.live, h = j?.health, action = j?.options?.action;
+      const label = Array.from(el("action").options).find(o => o.value === action)?.text;
+      el("kind").textContent = !j ? "" : diagnostic(action)
+        ? `${label} · 仅验证本项，不代表升级通过` : label || action || "";
+      table("live", [...columns, "采样有效"], live ? [[...counters(live),
+        live.valid === true ? "是" : live.valid === false ? "否" : "—"]] : []);
+      table("health", ["Leaf1", "Leaf2", "LACP", "ECMP", "ICCP"], h ? [[
+        h.roles?.Leaf1, h.roles?.Leaf2, h.lacp, h.ecmp,
+        h.iccp === true ? "正常" : h.iccp === false ? "异常" : "—"]] : []);
+      const results = j?.results || [];
+      table("phases", ["序号", "节点", ...columns], results.flatMap((r, i) =>
+        (r.traffic?.phases || []).map(t => [i + 1, r.node, ...counters(t)])));
+      const rows = results.map(r => {
+        let traffic = r.traffic;
+        if (traffic?.phases) {
+          const {phases, streams, ...summary} = traffic;
+          traffic = Object.keys(summary).length ? summary : "见分阶段表";
+        }
+        return diagnostic(action) ? [r.node, traffic, verdict(r.ok)] :
+          [r.node, r.before?.sha ?? r.before, r.after?.sha ?? r.after,
+           verdict(r.version_ok), verdict(r.protocol_ok), traffic, verdict(r.ok), r.rollback?.after?.sha];
+      });
+      table("results", diagnostic(action) ? ["节点", "流量验证", "本项结果"] :
+        ["节点", "执行前", "执行后", "版本", "协议恢复", "流量验证", "结果", "回退"], rows);
+      for (const key of ["live", "health", "phases", "results"]) {
+        if (!el(key).firstChild) el(key).textContent = "暂无数据";
+      }
+    }
+
+    function render(data) {
+      const j = data.job, logs = el("logs");
+      const follow = status?.job?.id !== j?.id || logs.scrollHeight - logs.scrollTop - logs.clientHeight < 20;
+      status = data;
+      options("node", data.nodes, "暂无可用节点");
+      options("tag", data.images, "暂无可用镜像");
+      el("state").textContent = !j ? "暂无任务" : j.paused ? "已暂停，等待确认" : j.running ? "执行中" : j.ok ? "已完成" : "未成功";
+      el("phase").textContent = j ? `${j.id} · ${j.phase}` : "";
+      el("failure").textContent = j?.error || "";
+      monitor(j);
+      logs.textContent = j?.logs?.join("\n") || "等待任务日志…";
+      if (follow) logs.scrollTop = logs.scrollHeight;
+      table("history", ["记录"], data.history.map(h => [h]));
+      if (!data.history.length) el("history").textContent = "暂无历史记录";
+    }
+
+    async function refresh() {
+      if (busy) return;
+      clearTimeout(timer);
+      busy = true;
+      if (preview) reset();
+      controls();
+      try {
+        const data = await (await fetch("/api/issu/status", {cache:"no-store"})).json();
+        if (!data.ok) throw new Error(data.error || "读取失败");
+        render(data);
+        online = true;
+        el("offline").textContent = "";
+      } catch (err) {
+        online = false;
+        el("offline").textContent = `状态更新失败，显示的可能是旧数据：${err.message}`;
+      } finally {
+        busy = false;
+        controls();
+        if (active() || !online) timer = setTimeout(refresh, online ? 1500 : 5000);
+      }
+    }
+
+    async function send(action, body) {
+      if (busy) return;
+      clearTimeout(timer);
+      busy = true;
+      reset();
+      const checking = action === "preflight";
+      el("ready").textContent = checking ? "正在预检…" : "正在提交…";
+      try {
+        const data = await postJson("/api/issu/" + action, body);
+        if (!data.ok) throw new Error(data.error || "请求失败");
+        if (checking) showPreview(data);
+      } catch (err) {
+        el("error").textContent = err.message;
+      } finally {
+        busy = false;
+        if (!preview) el("ready").textContent = "等待预检";
+        if (checking) controls();
+        else await refresh();
+      }
+    }
+
+    for (const field of fields) field.onchange = () => {
+      const p = request();
+      if ((diagnostic(p.action) || p.action === "cycle") && !supportsDiagnostics(p)) el("action").value = "rehearsal";
+      reset();
+    };
+    el("refresh").onclick = refresh;
+    el("check").onclick = () => send("preflight", request());
+    el("start").onclick = () => {
+      if (el("start").disabled) return;
+      const label = key => el(key).selectedOptions[0].text;
+      const p = request();
+      const summary = `${label("mode")} · ${label("app")} · ${label("action")} ${p.tag}\n${preview.order.join(" → ") || p.node}`;
+      if (confirm(`${summary}\n可能导致业务中断。已核对版本、备份和恢复方案，确认执行？`))
+        return send("start", {...p, confirmed:true, token:preview.token});
+    };
+    el("resume").onclick = () => send("resume", {id:status.job.id});
+    el("stop").onclick = () => {
+      if (confirm("确认请求停止当前任务？停止不等于回退，请核对已执行的步骤。"))
+        return send("stop", {id:status.job.id});
+    };
+    function htmlReport(report, json) {
+      const doc = document.implementation.createHTMLDocument("ISSU 实验报告");
+      const add = (parent, tag, value) => {
+        const node = doc.createElement(tag);
+        node.textContent = value;
+        parent.append(node);
+        return node;
+      };
+      add(doc.head, "meta", "").setAttribute("charset", "utf-8");
+      const policy = add(doc.head, "meta", "");
+      policy.httpEquiv = "Content-Security-Policy";
+      policy.content = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
+      add(doc.head, "style", "body{font:15px/1.6 system-ui;margin:3%;color:#102239;overflow-wrap:anywhere}table{border-collapse:collapse;width:100%}th,td{border:1px solid #ccd6df;padding:6px;text-align:left}th{background:#edf4fb}pre{white-space:pre-wrap}");
+      add(doc.body, "h1", doc.title);
+      add(doc.body, "p", report.exportedAt + (online ? "" : " · 离线，数据可能已过期"));
+      for (const key of ["scope", "kind", "state", "phase", "failure"])
+        add(doc.body, "div", el(key).textContent);
+      for (const [key, title] of [["live","流量快照"], ["health","双机健康"], ["phases","分阶段丢包"], ["results","执行结果"]]) {
+        add(doc.body, "h2", title);
+        const source = el(key).querySelector("table");
+        if (!source) add(doc.body, "p", "暂无数据");
+        else {
+          const table = add(doc.body, "table", "");
+          for (const row of source.rows) {
+            const tr = table.insertRow();
+            for (const cell of row.cells) add(tr, cell.tagName, cell.textContent);
+          }
+        }
+      }
+      const details = add(doc.body, "details", "");
+      add(details, "summary", "完整快照（含日志、历史及当前预检）");
+      add(details, "pre", json);
+      return "<!doctype html>" + doc.documentElement.outerHTML;
+    }
+
+    function downloadReport(html) {
+      const report = {exportedAt:new Date().toISOString(), scope:el("scope").textContent, job:status.job, history:status.history};
+      if (preview) {
+        const {token, ...plan} = preview;
+        report.preflight = {request:request(), ...plan};
+      }
+      const json = JSON.stringify(report, (key, value) => key === "token" ? undefined : value, 2);
+      const link = document.createElement("a");
+      const blob = html ? new Blob([htmlReport(report, json)], {type:"text/html;charset=utf-8"})
+        : new Blob([json], {type:"application/json"});
+      link.href = URL.createObjectURL(blob);
+      link.download = `issu-${Date.now()}.${html ? "html" : "json"}`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    }
+    el("export").onclick = () => downloadReport(false);
+    el("export-html").onclick = () => downloadReport(true);
+    el("build").onclick = () => activateBuilderTab("build");
+    el("tests").onclick = () => activateBuilderTab("tests");
+    el("log").onclick = () => document.getElementById("tableWrap").scrollIntoView({block:"center"});
+    return {refresh};
+  })();

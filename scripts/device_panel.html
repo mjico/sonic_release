@@ -1,0 +1,251 @@
+<details id="physicalPanel">
+  <style>
+    #physicalPanel { margin-top:8px; padding-top:8px; border-top:1px dashed #cbd5e1; font-size:12px; color:var(--muted); overflow-wrap:anywhere; }
+    #physicalPanel summary { cursor:pointer; color:var(--navy); font-weight:600; }
+    #physicalPanel .row { margin-top:8px; }
+    #physicalPanel input { width:135px; }
+    #physicalPanel select { max-width:100%; }
+    #physicalPanel fieldset { min-width:0; margin:0; padding:0; border:none; }
+    #physicalPanel textarea { width:min(100%,420px); resize:vertical; padding:6px 9px; border:1px solid #cbd5e1; border-radius:6px; }
+    #physicalPanel pre { max-height:240px; overflow:auto; white-space:pre-wrap; background:#f8fafc; padding:8px; }
+    #physicalPanel [hidden] { display:none; }
+    #physicalState, #physicalLimit { color:var(--amber); }
+  </style>
+  <summary>接入物理 SONiC　<span id="physicalSummary"></span></summary>
+  <div class="row">
+    <label for="physicalSelect">已登记设备</label>
+    <select id="physicalSelect"></select>
+    <button type="button" id="physicalRefresh">刷新登记列表</button>
+    <span id="physicalMode"></span>
+  </div>
+  <fieldset id="physicalRegister" disabled>
+    <div class="row">
+      <label>显示名称 <input type="text" id="physicalLabel" maxlength="64" placeholder="Leaf1"></label>
+      <label for="physicalAlias">管理员预置连接</label>
+      <select id="physicalAlias"></select>
+      <button type="button" class="primary" id="physicalCreate">登记并加入规划</button>
+    </div>
+  </fieldset>
+  <div class="row">登记和规划不连接设备。仅手动核验和只读查询会访问已配置的 SSH 服务。模拟 SSH 结果不计入真机验收。</div>
+  <div id="physicalLimit" class="row"></div>
+  <div id="physicalDetail" hidden>
+    <div class="row"><strong id="physicalState"></strong></div>
+    <fieldset id="physicalActions" disabled>
+      <div class="row">
+        <button type="button" id="physicalVerify">核对身份并测试连接</button>
+        <label for="physicalOp">只读查询</label>
+        <select id="physicalOp">
+          <option value="get_version">版本与平台</option>
+          <option value="get_capabilities">查询能力</option>
+          <option value="get_ports">业务端口状态</option>
+          <option value="get_lldp">LLDP 邻居</option>
+          <option value="get_lacp_state">LACP 聚合</option>
+          <option value="get_vlans">VLAN 成员</option>
+          <option value="get_bgp_state">BGP 邻居（默认 VRF）</option>
+          <option value="get_counters">端口计数</option>
+        </select>
+        <label id="physicalCounterLabel" hidden>端口 <input type="text" id="physicalCounters" placeholder="Ethernet0,Ethernet4"></label>
+        <button type="button" class="teal" id="physicalQuery">查询</button>
+      </div>
+      <div class="row">管理连接核验不代表业务端口 Up。采集结果仅供查看，不代表实验通过。</div>
+      <div id="physicalLast" class="row"></div>
+      <pre id="physicalData" hidden></pre>
+      <fieldset id="physicalPlan">
+        <div class="row">
+          <strong>角色端口映射</strong>
+          <label>成员 A <input type="text" id="physicalMemberA" placeholder="Ethernet0"></label>
+          <label>成员 B <input type="text" id="physicalMemberB" placeholder="Ethernet4"></label>
+          <label>接入口 <input type="text" id="physicalAccess" placeholder="Ethernet8"></label>
+        </div>
+        <div class="row">
+          <label for="physicalLinks">计划连线<br>每行：本地节点/接口 物理端口</label>
+          <textarea id="physicalLinks" rows="3" spellcheck="false" placeholder="srv3/eth0 Ethernet0&#10;srv3/eth1 Ethernet4"></textarea>
+          <span>只记录接线意图，不创建链路、不修改设备。</span>
+        </div>
+      </fieldset>
+      <div class="row">
+        <button type="button" class="primary" id="physicalBind">保存规划</button>
+        <button type="button" class="danger" id="physicalDetach">解除关联</button>
+        <span>解除仅移除当前实验引用，保留设备登记。</span>
+      </div>
+    </fieldset>
+  </div>
+  <div id="physicalMessage" class="row" role="status" aria-live="polite"></div>
+</details>
+<!--DEVICE_JS-->
+(() => {
+  const el = name => document.getElementById("physical" + name);
+  const endpoint = "/api/devices";
+  const roles = {member_a:"MemberA", member_b:"MemberB", access:"Access"};
+  const observations = new Map();
+  let devices = [], enabled = false, busy = false, generation = 0;
+  const selected = () => devices.find(d => d.id === el("Select").value);
+  const key = d => JSON.stringify([d.id, d.revision]);
+  const source = d => d.simulated ? "模拟 SSH" : d.missing ? "身份未知" : d.alias ? "真机 · 只读" : "仅离线规划";
+
+  function message(text, error = false) {
+    el("Message").textContent = text;
+    el("Message").style.color = error ? "var(--red)" : "var(--teal)";
+  }
+
+  function report(err) {
+    const detail = err.apiData?.error || err;
+    message([detail.code, detail.message || String(detail)].filter(Boolean).join("："), true);
+  }
+
+  function controls() {
+    el("Register").disabled = el("Actions").disabled = busy || !enabled;
+    el("Select").disabled = busy || !devices.length;
+    el("Refresh").disabled = busy;
+    const d = selected();
+    if (!d) return;
+    const offline = d.missing || !d.alias;
+    el("Verify").disabled = offline;
+    el("Query").disabled = offline || !d.bound || !d.verified || el("Op").selectedOptions[0]?.disabled;
+    el("Bind").disabled = el("Plan").disabled = !!d.missing;
+    el("Detach").disabled = !d.bound;
+    el("CounterLabel").hidden = el("Op").value !== "get_counters";
+  }
+
+  function showDevice(resetPlan = true) {
+    const d = selected();
+    el("Detail").hidden = !d;
+    if (!d) return controls();
+    const identity = d.missing ? "登记缺失或版本冲突，无法接入" :
+      !d.alias ? "未绑定管理连接" : d.verified ? "管理身份已核验" : "管理身份待核验";
+    el("State").textContent = [source(d), d.alias, d.id, `版本 ${d.revision}`, identity,
+      d.bound ? "本实验已引用" : "未关联"].filter(Boolean).join(" · ");
+    el("Bind").textContent = d.bound ? "保存规划" : "关联并保存规划";
+    if (resetPlan) {
+      for (const [role, field] of Object.entries(roles)) el(field).value = d.ports?.[role] || "";
+      el("Links").value = (d.links || []).map(l => `${l.local} ${l.port}`).join("\n");
+      el("Counters").value = "";
+    }
+    const last = observations.get(key(d));
+    el("Last").textContent = last ? `上次成功：${source(d)} · ${last.source} · ${last.title} · ${last.observed_at}` : "尚无本次会话采集记录";
+    el("Data").hidden = !last;
+    el("Data").textContent = last ? JSON.stringify(last.data, null, 2) : "";
+    const capabilities = last?.capabilities;
+    for (const option of el("Op").options) {
+      const entry = capabilities?.[option.value];
+      const status = entry?.status ?? entry;
+      option.disabled = status === false || status === "unsupported" || status === "unknown";
+    }
+    controls();
+  }
+
+  async function refreshPhysicalDevices(preferred, preservePlan = false) {
+    const request = ++generation;
+    const previous = selected();
+    el("Refresh").disabled = true;
+    try {
+      const response = await fetch(endpoint, {cache:"no-store", mode:"same-origin"});
+      const result = await response.json();
+      if (request !== generation) return;
+      if (!response.ok || !result.ok) throw Object.assign(new Error("读取登记失败"), {apiData:result});
+      enabled = result.enabled === true;
+      devices = result.devices;
+      physicalPlans = devices.filter(d => d.bound);
+      renderTopologySvg();
+      const alias = el("Alias").value;
+      el("Alias").replaceChildren(new Option("仅加入规划（离线）", ""));
+      for (const p of result.profiles) el("Alias").add(new Option(`${source(p)} · ${p.alias}`, p.alias, false, p.alias === alias));
+      const target = preferred || previous?.id;
+      el("Select").replaceChildren();
+      for (const d of devices) {
+        const status = d.missing ? "引用冲突" : d.bound ? "已引用" : "未关联";
+        el("Select").add(new Option(`${d.label || d.id} · ${source(d)} · ${status}`, d.id, false, d.id === target));
+      }
+      if (!devices.length) el("Select").add(new Option("暂无设备", ""));
+      const refs = devices.filter(d => d.bound).length;
+      el("Summary").textContent = `${devices.length} 台 · ${refs} 个实验引用${enabled ? "" : " · 仅查看"}`;
+      el("Mode").textContent = !enabled ? "接入已禁用，仅可查看登记与规划。" :
+        result.ssh_enabled ? "" : "仅离线规划 · SSH 需本机监听及管理员预置连接";
+      el("Limit").textContent = (refs ? "当前存在物理引用，完整回归不可运行。" : "") +
+        "混合实验限制：物理引用、未解析绑定或专用网卡会阻止完整回归。仅登记不受影响。";
+      showDevice(!(preservePlan && previous && selected() && key(previous) === key(selected())));
+    } catch (err) {
+      if (request !== generation) return;
+      enabled = false;
+      el("Summary").textContent = "列表刷新失败";
+      el("Mode").textContent = "当前显示可能已过期，请重试刷新。";
+      report(err);
+      controls();
+    }
+  }
+
+  function plan() {
+    const ports = {};
+    for (const [role, field] of Object.entries(roles)) {
+      const value = el(field).value.trim();
+      if (value) ports[role] = value;
+    }
+    const links = [];
+    for (const line of el("Links").value.split("\n")) {
+      if (!line.trim()) continue;
+      const [local, port, extra] = line.trim().split(/\s+/);
+      if (!/^[^/]+\/[^/]+$/.test(local) || !port || extra) throw new Error("连线格式示例：srv3/eth0 Ethernet0");
+      links.push({local, port});
+    }
+    return {ports, links};
+  }
+
+  async function run(action) {
+    if (busy || !enabled) return;
+    const d = selected();
+    const create = action === "create";
+    const read = action === "verify" || action === "query";
+    busy = true;
+    controls();
+    try {
+      let url = endpoint, body;
+      if (create) {
+        body = {label:el("Label").value.trim(), alias:el("Alias").value};
+        if (!body.label) throw new Error("请填写显示名称。");
+      } else {
+        url += `/${encodeURIComponent(d.id).replace(/%3A/g, ":")}/${action}`;
+        body = {revision:d.revision};
+        if (action === "bind") Object.assign(body, plan());
+        if (action === "query") {
+          body.operation = el("Op").value;
+          body.params = {};
+          if (body.operation === "get_counters") {
+            const ports = el("Counters").value.split(/[,\s，]+/).filter(Boolean);
+            if (!ports.length) throw new Error("请填写要查询的端口。");
+            body.params.ports = ports;
+          }
+        }
+      }
+      message(read ? `${source(d)} · 正在采集…` : "正在保存…");
+      const result = await postJson(url, body);
+      if (read) {
+        const title = body.operation || "身份核验";
+        const capabilities = result.data?.capabilities ??
+          (title === "get_capabilities" ? result.data : observations.get(key(d))?.capabilities);
+        observations.set(key(d), {...result, title, capabilities});
+      }
+      if (create) el("Label").value = "";
+      message(({create:"已登记并加入规划", bind:"已保存规划", detach:"已解除关联",
+        verify:"身份核验成功", query:"查询成功"})[action]);
+      await refreshPhysicalDevices(create ? result.device.id : d.id, read);
+    } catch (err) {
+      report(err);
+      if (read && err.apiData) await refreshPhysicalDevices(d.id, true);
+    } finally {
+      busy = false;
+      controls();
+    }
+  }
+
+  for (const name of ["Create", "Verify", "Query", "Bind", "Detach"]) {
+    el(name).onclick = () => run(name.toLowerCase());
+  }
+  el("Select").onchange = () => { message(""); showDevice(); };
+  el("Op").onchange = controls;
+  el("Refresh").onclick = () => { message(""); refreshPhysicalDevices(); };
+  el("Panel").addEventListener("keydown", event => {
+    if (event.key === "Enter" && event.target.tagName === "INPUT") event.preventDefault();
+  });
+  window.refreshPhysicalDevices = () => refreshPhysicalDevices();
+  refreshPhysicalDevices();
+})();

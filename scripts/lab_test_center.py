@@ -15,6 +15,7 @@ import threading
 import time
 
 import lab_nodes
+import device_adapter
 import lab_config
 import cmd_logger
 import lldp_lab
@@ -23,6 +24,7 @@ import mclag_vs_lab as ml
 import protocol_checks
 import fabric_checks
 import routing_checks
+import issu_checks
 
 HERE = Path(__file__).resolve().parent
 check_sample = runpy.run_path(str(HERE / "lab-regression.py"))["check_sample"]
@@ -86,7 +88,7 @@ CATALOG = [
     case("multi", "B · 32 流分担", "active", "每口占比 ≥10%，接收 >350 包", "UDP 200 pps"),
     case("failover", "B · 断链倒换与恢复", "active", "eth1 接管 ≥95%，恢复双口分担", "发流并短暂断开 srv3/eth0"),
 ] + [dict(item, mode="read", risk="不修改配置") for item in protocol_checks.CHECKS] + [
-    *fabric_checks.CHECKS, *routing_checks.CHECKS,
+    *fabric_checks.CHECKS, *routing_checks.CHECKS, *issu_checks.CHECKS,
 ] + [
     case(k, title, "full", "验证故障，恢复 ICCP、bond、BGP 和 24 子流" if k in FAULTS else "脚本所有检查通过",
          "备份、清空、测试后重建原环境") for k, title in FULL.items()
@@ -96,6 +98,67 @@ CATALOG = [
 def require(ok, message):
     if not ok:
         raise ValueError(message)
+
+
+BOUND_WARNING = "已绑定物理设备，仅允许只读检查；请先解除绑定再进行主动探测、完整回归或恢复"
+
+
+def device_cases(devices):
+    """Use only server-side bindings; a revision change invalidates old selections."""
+    if devices is None:
+        return []
+    cases = []
+    for device in devices.status()["devices"]:
+        if not device["bound"] or device.get("missing") or not device["verified"]:
+            continue
+        scope, revision = device["id"], device["revision"]
+        ports = dict(device["ports"])
+        a, b = ports.get("member_a"), ports.get("member_b")
+        bound_ports = "、".join(filter(None, ports.values()))
+        source = "模拟 SSH（非真机）" if device["simulated"] else "物理设备 SSH"
+        group = f"{source} · {device['label']} ({scope})"
+        for operation, name, expected in (
+            ("get_ports", "端口", f"端口表包含所有绑定端口：{bound_ports}" if bound_ports else "端口表非空"),
+            ("get_lacp_state", "LACP", f"{a or 'member_a'} 和 {b or 'member_b'} 在同一聚合组中均选中"),
+            ("get_lldp", "LLDP", "至少发现一个邻居"),
+            ("get_bgp_state", "BGP", "至少一个对等体且全部为 Established"),
+        ):
+            reason = ""
+            if operation == "get_lacp_state" and not (a and b and a != b):
+                reason = "请绑定两个不同的 member_a、member_b 端口"
+            cases.append(dict(id=f"{scope}:{revision}:{operation}", protocol=group, title=f"{group} · {name}",
+                              device_id=scope, revision=revision, simulated=device["simulated"], ports=ports,
+                              operation=operation, mode="read", expected=expected, reason=reason, risk="只读查询"))
+    return cases
+
+
+def check_device(devices, row):
+    operation = row["operation"]
+    ports = row["ports"]
+    data = devices.query(row["device_id"], row["revision"], operation, {})["data"]
+    if operation == "get_ports":
+        names = {p["name"] for p in data["ports"] if p.get("name")}
+        missing = set(filter(None, ports.values())) - names
+        require(names, "端口表为空")
+        require(not missing, "缺少绑定端口：" + "、".join(sorted(missing)))
+        return f"发现 {len(names)} 个端口" + ("，绑定端口均存在" if ports else "")
+    if operation == "get_lacp_state":
+        a, b = ports["member_a"], ports["member_b"]
+        for group in data["groups"]:
+            selected = {m["port"] for m in group["members"] if m["selected"] is True}
+            if {a, b} <= selected:
+                return f"{group['name']} 已选中 {a}、{b}"
+        raise ValueError(f"{a}、{b} 未在同一聚合组中同时选中")
+    if operation == "get_lldp":
+        neighbors = data["neighbors"]
+        require(isinstance(neighbors, list) and neighbors, "未发现 LLDP 邻居")
+        return f"发现 {len(neighbors)} 个 LLDP 邻居"
+    require(operation == "get_bgp_state", "未知设备检查")
+    peers = data["peers"]
+    count = sum(p["state"] == "Established" for p in peers)
+    detail = f"BGP Established：{count}/{len(peers)}"
+    require(peers and count == len(peers), detail)
+    return detail
 
 
 def validate_custom(items):
@@ -212,6 +275,8 @@ def assess(nodes, links, custom, mode=None):
         key, protocol = case["id"], case["protocol"]
         if key in custom:
             return custom_reason(custom[key], nodes)
+        if key in issu_checks.BY_ID:
+            return issu_checks.reason(key, nodes)
         if case["mode"] == "full":
             # These cases create their own topology; never require its nodes up front.
             if any(end.startswith("host/") for link in links for end in link):
@@ -305,17 +370,26 @@ class Center:
             self.job = dict(running=False, phase="上次回归中断，请核对环境后重试恢复",
                             recovery="待恢复", results=[], backup=self.pending.read_text(encoding="utf-8").strip('"'))
 
+    def _bound(self):
+        devices = getattr(self, "devices", None)
+        return devices is not None and devices.has_bindings()
+
+    def _require_virtual(self):
+        require(not self._bound(), BOUND_WARNING)
+
     def status(self, assess_catalog=False):
-        catalog = CATALOG
-        if assess_catalog:
-            try:
-                catalog = assess(*experiment(), {})
-            except Exception as exc:
-                return dict(ok=False, error="无法评估实验环境：" + safe_detail(exc))
+        try:
+            bound = self._bound()
+            catalog = assess(*experiment(), {}) if assess_catalog else CATALOG
+            if bound:
+                catalog = [dict(c, reason=BOUND_WARNING) if c["mode"] != "read" else c for c in catalog]
+                catalog += device_cases(self.devices)
+        except Exception as exc:
+            return dict(ok=False, error="无法评估实验环境：" + safe_detail(exc))
         with self.lock:
             job = copy.deepcopy(self.job)
             job["coverage"] = coverage(self.snapshot, job.get("results", []))
-            return dict(ok=True, catalog=catalog, job=job, pending=self.pending.exists())
+            return dict(ok=True, catalog=catalog, job=job, pending=self.pending.exists(), physical_bound=bound)
 
     def update(self, **values):
         with self.lock:
@@ -335,26 +409,38 @@ class Center:
             require(action in ("start", "retry"), "未知测试操作")
             app_builds = getattr(self.web, "APP_BUILDS", None)
             app_busy = app_builds is not None and app_builds.running() is True
-            require(not self.job.get("running") and not self.inflight and not self.web.MCLAG_JOBS.running() and not app_busy,
+            issu_jobs = getattr(self.web, "ISSU_JOBS", None)
+            issu_busy = issu_jobs is not None and issu_jobs.running() is True
+            require(not self.job.get("running") and not self.inflight and not self.web.MCLAG_JOBS.running()
+                    and not app_busy and not issu_busy,
                     "工作台正忙，请稍后重试")
             retry = action == "retry"
             require(retry == self.pending.exists(), "请先恢复未完成的回归备份" if not retry else "没有待恢复备份")
             mode = "full" if retry else body["mode"]
             require(mode in ("read", "active", "full"), "未知模式")
             if mode != "read":
+                self._require_virtual()
                 require(body.get("confirmed") is True, "必须先确认操作影响")
                 self._idle()
             custom = {x["id"]: x for x in validate_custom(body.get("custom", []))}
             cases = CATALOG + [custom_case(x) for x in custom.values()]
+            if mode == "read":
+                cases += device_cases(getattr(self, "devices", None))
             ids = [] if retry else body["ids"]
             rows = [dict(c, status="pending", detail="", seconds=0) for c in cases if c["id"] in ids and c["mode"] == mode]
             require(retry or (isinstance(ids, list) and rows and len(rows) == len(ids)), "用例与模式不符或没有选择用例")
+            for row in rows:
+                if "device_id" in row:
+                    require(not row["reason"], row["reason"])
+            require(not issu_checks.UNSUPPORTED.intersection(ids), "隔离 ISSU 回归尚未开放")
+            rehearsals = [key for key in ids if key in issu_checks.ACTIVE]
+            require(not rehearsals or body.get("issu_confirmed") == rehearsals, "必须单独确认所选 ISSU 原位演练")
             self.cancel.clear()
             self.snapshot = []
             self.token = secrets.token_hex(24)
             self.job = dict(id=secrets.token_hex(8), running=True, phase="准备", mode=mode, results=rows,
                             started=time.time(), versions={}, recovery="无需恢复", error="", stopping=False, backup="")
-            threading.Thread(target=self._work, args=(custom, body.get("ui_state") or {}, retry),
+            threading.Thread(target=self._work, args=(custom, body.get("ui_state") or {}, retry, rehearsals),
                              name="lab-tests", daemon=True).start()
             return self.status()
 
@@ -366,19 +452,25 @@ class Center:
         if self.cancel.wait(seconds):
             raise Cancelled("用户停止")
 
-    def _work(self, custom, ui, retry):
+    def _work(self, custom, ui, retry, rehearsals=()):
         full = self.job["mode"] == "full"
-        ready = retry
+        ready = False
         try:
+            if retry or self.job["mode"] != "read":
+                self._require_virtual()
+            ready = retry
             if not retry:
                 nodes, links = experiment()
                 snapshot = assess(nodes, links, custom, self.job["mode"])
+                if self.job["mode"] == "read":
+                    snapshot += device_cases(getattr(self, "devices", None))
                 reasons = {c["id"]: c["reason"] for c in snapshot}
                 with self.lock:
                     self.snapshot = snapshot
                     for row in self.job["results"]:
-                        if reasons[row["id"]]:
-                            row.update(status="skipped", detail=reasons[row["id"]])
+                        reason = reasons.get(row["id"], "设备绑定或核验状态已变化，请刷新")
+                        if reason:
+                            row.update(status="skipped", detail=reason)
                     runnable = [r for r in self.job["results"] if r["status"] == "pending"]
                 if not runnable:
                     self.update(error="所选用例均不适用，请刷新拓扑后重新选择")
@@ -386,23 +478,35 @@ class Center:
                 self.update(versions={"WSL teamd": str(self.web.ACTIVE_TEAMD_BIN or "系统默认"),
                                       **{i: n["image"] for i, n in nodes.items() if n.get("image")}})
                 if full:
+                    self._require_virtual()
                     if any(r["id"] in FAULTS or r["id"] == "c_template" for r in runnable):
                         topo.check_lab_c_ready()
                     self._backup(nodes, links, ui)
                     self._pause()
+                    self._require_virtual()
                     atomic_json(self.pending, self.job["id"])
                     ready = True
                     self.update(recovery="等待恢复")
                     self._clear(set(nodes))
                 for row in runnable:
                     self._pause()
+                    if self.job["mode"] != "read":
+                        self._require_virtual()
                     key = row["id"]
                     self.update(phase=row["title"])
                     start = time.monotonic()
                     with self.lock:
                         row["status"] = "running"
                     try:
-                        if full:
+                        if "device_id" in row:
+                            result = check_device(self.devices, row)
+                        elif key in issu_checks.BY_ID:
+                            result = issu_checks.run(
+                                key, nodes, confirmed=key in rehearsals,
+                                log=lambda msg: self.update(phase=safe_detail(msg, 200)),
+                                cancelled=self.cancel.is_set)
+                            self._pause()
+                        elif full:
                             result = self._script(key, row)
                         elif key in custom:
                             result = self._custom(custom[key], nodes)
@@ -412,11 +516,20 @@ class Center:
                     except Cancelled as e:
                         status, result = "cancelled", str(e)
                     except Exception as e:
-                        status, result = "fail", str(e)
+                        status = "cancelled" if key in issu_checks.ACTIVE and self.cancel.is_set() else "fail"
+                        result = str(e)
                     with self.lock:
-                        row.update(status=status, detail=safe_detail(result, 6000 if key in FAULTS else 800),
+                        long_report = key in FAULTS or key in issu_checks.BY_ID
+                        detail = safe_detail(result, 6000 if long_report else 800)
+                        if row.get("simulated"):
+                            detail = "模拟 SSH（非真机）：" + detail
+                        row.update(status=status, detail=detail,
                                    seconds=round(time.monotonic()-start, 1))
+                    if key in issu_checks.ACTIVE and status != "pass":
+                        self.update(error="ISSU 演练未完成，已停止后续测试，请核对实验状态")
+                        break
                     if full:
+                        self._require_virtual()
                         self._clean_test()
                     if self.job["recovery"].startswith("失败"):
                         break
@@ -427,6 +540,7 @@ class Center:
         finally:
             if ready:
                 try:
+                    self._require_virtual()
                     self._restore()
                 except Exception as exc:
                     self.update(recovery="失败：" + safe_detail(exc))
@@ -451,10 +565,9 @@ class Center:
         iface = item["iface"]
         require(any(i["ifname"] == iface for i in nodes[scope]["ifaces"]), f"接口不存在：{iface}")
         if kind == "lacp":
-            prefix = (["docker", "exec", nodes[scope]["name"]] if nodes[scope]["kind"] == "sonic"
-                      else topo.scope_prefix(scope))
-            ports = json.loads(inspect_cmd(prefix + ["teamdctl", iface, "state", "dump"]))["ports"]
-            count = sum(bool(p["runner"]["selected"]) for p in ports.values())
+            data = device_adapter.local(scope).query("get_lacp_state", {"group": iface})
+            ports = data["groups"][0]["members"]
+            count = sum(p["selected"] is True for p in ports)
             require(count == value, f"实际选中 {count}/{len(ports)}")
             return f"选中 {count}/{len(ports)}"
         names = [iface, item["peer"]] if kind == "balance" else [iface]
@@ -670,6 +783,7 @@ class Center:
         self.update(backup=str(directory))
 
     def _clear(self, ids):
+        self._require_virtual()
         if not ids:
             return
         self.web.clear_experiment(only_nodes=sorted(ids), auto_backup=False)
@@ -697,6 +811,7 @@ class Center:
         self._clear(nodes)
 
     def _restore(self):
+        self._require_virtual()
         key = json.loads(self.pending.read_bytes())
         require(re.fullmatch("[0-9a-f]{16}", key), "备份编号无效")
         directory = self.root / key

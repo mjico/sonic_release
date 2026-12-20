@@ -33,7 +33,7 @@ _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 if _THIS_DIR not in sys.path:
     sys.path.insert(0, _THIS_DIR)
 import cmd_logger
-import lab_nodes
+from device_adapter import local
 
 SAFE_TOKEN_RE = re.compile(r"^[a-zA-Z0-9_.:@-]+$")
 CAPTURE_DIR = "/tmp/sonic_workbench_pcap"
@@ -959,31 +959,7 @@ class PacketCaptureManager:
         self.proto_counts: dict[str, int] = {}
 
     def _build_exec_prefix(self, scope: str) -> list[str]:
-        if scope == "host":
-            return []
-        if ":" not in scope:
-            raise ValueError(f"非法的空间标识: {scope}")
-        kind, name = scope.split(":", 1)
-        if not name or not SAFE_TOKEN_RE.match(name):
-            raise ValueError(f"非法的空间名称: {name!r}")
-        if kind == "netns":
-            return ["ip", "netns", "exec", name]
-        if kind == "docker" and lab_nodes.is_managed(name):
-            lab_nodes.ensure_handle(name)
-            return ["ip", "netns", "exec", name]
-        if kind == "docker":
-            # 通过 nsenter 进入容器网络命名空间直接调用宿主机 tcpdump 并写宿主机 /tmp 文件
-            p = subprocess.run(
-                ["docker", "inspect", "-f", "{{.State.Pid}}", name],
-                capture_output=True,
-                text=True,
-                timeout=3,
-            )
-            pid = p.stdout.strip()
-            if p.returncode != 0 or not pid.isdigit() or int(pid) <= 0:
-                raise ValueError(f"无法获取容器 {name} 的运行 PID，请确认容器已启动")
-            return ["nsenter", "-t", pid, "-n"]
-        raise ValueError(f"不支持的空间类型: {kind}")
+        return local(scope).prefix("capture")
 
     def _load_ifindex_map(self, prefix: list[str]) -> dict[int, str]:
         mapping: dict[int, str] = {}

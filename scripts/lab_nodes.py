@@ -23,6 +23,7 @@ if _THIS_DIR not in sys.path:
     sys.path.insert(0, _THIS_DIR)
 import cmd_logger
 import lab_config
+import device_adapter
 
 LABEL = "sonic-lab.node"
 OWNER_LABEL = "sonic-lab.owner"
@@ -282,17 +283,7 @@ def gc_handles(inv: dict | None = None) -> list[str]:
 
 def exec_prefix(scope: str) -> list[str]:
     """节点内核侧命令的执行前缀：工作台容器节点走句柄，外部容器沿用 docker exec"""
-    if scope == "host":
-        return []
-    kind, _, name = scope.partition(":")
-    if kind == "netns":
-        return ["ip", "netns", "exec", name]
-    if kind == "docker":
-        if is_managed(name):
-            ensure_handle(name)
-            return ["ip", "netns", "exec", name]
-        return ["docker", "exec", name]
-    raise ValueError(f"不支持的空间类型: {kind}")
+    return device_adapter.local(scope).prefix()
 
 
 def present_eths(name: str) -> dict[str, int]:

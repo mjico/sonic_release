@@ -617,6 +617,7 @@ def leaf_bgp_cli(leaf: str) -> list[str]:
     return [
         "conf t", f"router bgp {c['asn']}", f"bgp router-id {c['router_id']}", "no bgp ebgp-requires-policy",
         "bgp bestpath as-path multipath-relax", "timers bgp 3 9",
+        *(["bgp graceful-restart"] if lab_config.get_bool("MCLAG_ISSU_GR") else []),
         f"neighbor {c['spine_ip']} remote-as {SPINE_ASN}", f"neighbor {c['spine_ip']} description {SPINE}",
         "address-family ipv4 unicast", f"network {VLAN_SUBNET}", f"network {c['router_id']}/32",
         f"neighbor {c['spine_ip']} activate", "maximum-paths 8", "end",
@@ -636,6 +637,9 @@ def _setup_servers():
     s1 = "Server1"
     _run(["ip", "-n", s1, "link", "add", "bond0", "type", "bond", "mode", "802.3ad", "miimon", "100",
           "lacp_rate", "fast", "xmit_hash_policy", "layer3+4"])
+    if lab_config.get_bool("MCLAG_ISSU_INDEPENDENT_MUX"):
+        _run(["ip", "netns", "exec", s1, sys.executable,
+              os.path.join(_THIS_DIR, "issu_bond.py"), "--independent"])
     for e in ("eth0", "eth1"):
         _run(["ip", "-n", s1, "link", "set", e, "down"])
         _run(["ip", "-n", s1, "link", "set", e, "master", "bond0"])
@@ -658,6 +662,13 @@ def _setup_spine():
     _run(["ip", "netns", "exec", SPINE, "vtysh", "-N", SPINE, "-c", "conf t", "-c", "no zebra nexthop kernel enable"])
     first = True
     for c in LEAVES.values():
+        if lab_config.get_bool("MCLAG_ISSU_GR"):
+            # Configure helper mode before creating each session; never reset a live peer.
+            neighbor = c["uplink"].split("/")[0]
+            _run(["ip", "netns", "exec", SPINE, "vtysh", "-N", SPINE, "-c", "conf t",
+                  "-c", f"router bgp {SPINE_ASN}", "-c", "no bgp ebgp-requires-policy",
+                  "-c", f"neighbor {neighbor} remote-as {c['asn']}",
+                  "-c", f"neighbor {neighbor} graceful-restart-helper"])
         r = topo.config_frr_bgp(f"netns:{SPINE}", asn=SPINE_ASN, router_id=SPINE_LO if first else "",
                                 neighbor_ip=c["uplink"].split("/")[0], remote_as=c["asn"],
                                 network_cidr=f"{SPINE_LO}/32" if first else "")
@@ -672,6 +683,11 @@ def _mclag_state(leaf: str) -> dict:
 
 
 def parse_bonding(text: str) -> dict:
+    def aggregator(line):
+        # Linux can report N/A while a member is leaving or joining a LAG.
+        value = line.partition(":")[2].strip()
+        return int(value) if value.isdecimal() and int(value) > 0 else None
+
     info: dict = {"active_aggregator": None, "partner_mac": "", "slaves": {}}
     cur = None
     section = ""
@@ -684,7 +700,7 @@ def parse_bonding(text: str) -> dict:
             continue
         if cur is None:
             if ln.startswith("Aggregator ID:") and info["active_aggregator"] is None:
-                info["active_aggregator"] = int(ln.split(":", 1)[1])
+                info["active_aggregator"] = aggregator(ln)
             elif ln.startswith("Partner Mac Address:"):
                 info["partner_mac"] = ln.split(":", 1)[1].strip()
             continue
@@ -692,7 +708,7 @@ def parse_bonding(text: str) -> dict:
         if ln.startswith("MII Status:"):
             sl["mii"] = ln.split(":", 1)[1].strip()
         elif ln.startswith("Aggregator ID:"):
-            sl["aggregator"] = int(ln.split(":", 1)[1])
+            sl["aggregator"] = aggregator(ln)
         elif ln.startswith("details actor lacp pdu"):
             section = "actor"
         elif ln.startswith("details partner lacp pdu"):

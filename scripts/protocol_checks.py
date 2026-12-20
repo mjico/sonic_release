@@ -5,6 +5,7 @@ import re
 import subprocess
 
 import mclag_vs_lab as ml
+import device_adapter
 
 
 def _case(key, title, expected):
@@ -29,8 +30,8 @@ CHECKS = [
     _case("mlag_arp", "M-LAG ARP 同步", "域同步完成，Vlan100 服务器 IP/MAC 一致且存在本地/远端配对"),
 ]
 
-VS = ["docker", "exec", "vs"]
-SRV = ["ip", "netns", "exec", "sw-srv3"]
+VS = device_adapter.container_prefix("vs")
+SRV = device_adapter.local("netns:sw-srv3").prefix()
 PAIRS = {"Ethernet0": "eth0", "Ethernet4": "eth1"}
 ACTIVE = ml.LEAVES["Leaf1"]["sys_mac"]
 

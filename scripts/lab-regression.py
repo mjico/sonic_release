@@ -12,6 +12,8 @@ import time
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+import issu_checks
+
 
 def check(ok, message):
     if not ok:
@@ -580,8 +582,28 @@ def routing_recovery(protocol):
         print(f"{protocol} 双向路由与回环互通恢复 {time.monotonic()-start:.2f}s", flush=True)
 
 
+def issu_case(key, confirmed):
+    """Submit through the workbench so CLI rehearsals obey the same interlocks."""
+    active = key in issu_checks.ACTIVE
+    check(key not in issu_checks.UNSUPPORTED, "隔离 ISSU 回归尚未开放")
+    check(not active or confirmed is True, "重启当前实验进程需要 --confirm-issu")
+    job = api("tests/start", mode=issu_checks.BY_ID[key]["mode"], ids=[key],
+              confirmed=active, issu_confirmed=[key] if active else [])["job"]
+    job_id = job["id"]
+    deadline = time.monotonic() + 1800
+    while job["running"]:
+        check(time.monotonic() < deadline, f"等待超时，任务 {job_id} 可能仍在运行，请在测试中心核对")
+        time.sleep(1)
+        job = api("tests/status")["job"]
+        check(job.get("id") == job_id, "测试任务已变化，请在测试中心核对结果")
+    row, = job["results"]
+    check(row["id"] == key and row["status"] == "pass" and not job.get("error"),
+          row.get("detail") or job.get("error") or "ISSU 未通过")
+    print(row["detail"], flush=True)
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     cases = {k: (lambda k=k: template(k)) for k in TEMPLATES}
     cases.update({k + "_template": (lambda k=k: template(k, True)) for k in TEMPLATES})
     cases["b"] = lab_b
@@ -593,12 +615,20 @@ def main(argv=None):
     cases["bgp_recovery"] = lambda: routing_recovery("bgp")
     cases["ospf_recovery"] = lambda: routing_recovery("ospf")
     cases["fdb_lifecycle"] = fdb_lifecycle
-    parser.add_argument("cases", nargs="+", choices=cases)
+    parser.add_argument("--confirm-issu", action="store_true",
+                        help="允许 ISSU 原位演练打流并重启当前实验进程，可能中断业务")
+    parser.add_argument("cases", nargs="+", choices=[*cases, *issu_checks.BY_ID])
+    args = parser.parse_args(argv)
+    if any(k in issu_checks.BY_ID for k in args.cases) and len(args.cases) != 1:
+        parser.error("ISSU 用例请单独执行，禁止混合其他回归")
     failed = False
-    for name in parser.parse_args(argv).cases:
+    for name in args.cases:
         print("[RUN]", name, flush=True)
         try:
-            cases[name]()
+            if name in issu_checks.BY_ID:
+                issu_case(name, args.confirm_issu)
+            else:
+                cases[name]()
             print("[PASS]", name, flush=True)
         except Exception as exc:
             print("[FAIL]", name, exc, flush=True)

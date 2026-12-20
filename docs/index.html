@@ -77,29 +77,36 @@
   <p class="warn">仅限隔离实验环境，勿对外开放管理端口。<a href="/README.md">容器与编译操作说明</a></p>
   <div class="toc">
     <a href="#sec-install">1. 一键安装与启动</a>
-    <a href="#sec-presets">2. 三大内置拓扑一键体验</a>
-    <a href="#sec-builder">3. 自定义搭建（4 组 13 页签）</a>
+    <a href="#sec-presets">2. 实验模板与验收</a>
+    <a href="#sec-builder">3. 自定义搭建（4 组 14 页签）</a>
     <a href="#sec-traffic-pcap">4. 发流压测与在线抓包拆解</a>
     <a href="#sec-templates">5. 模板保存导出与回退保护</a>
     <a href="#sec-faq">6. 常见问题排坑 (FAQ)</a>
+    <a href="#sec-physical">7. 接入物理 SONiC</a>
+    <a href="#sec-issu">8. ISSU 操作与限制</a>
+    <a href="#sec-tests">9. 自动化测试与恢复</a>
+    <a href="#sec-ops">10. 日志、编译与回退</a>
   </div>
 
   <section id="sec-install">
     <h2>1. 环境安装与启停（Linux / Windows WSL2 通用）</h2>
     <h3>步骤 1：一键安装依赖并体检</h3>
-    <pre><code># 进入解压后的 net-workbench 目录（需 root 或 sudo 权限）：
+    <pre><code># 进入包含 install.sh 的仓库或解压目录（需 root 或 sudo 权限）：
 sudo bash install.sh
 
 # 如需仅做只读环境检查：
 sudo bash install.sh --check</code></pre>
 
     <div class="warn">
-      <strong>Windows WSL2 用户提示：</strong>微软默认 WSL2 内核直接支持 VLAN、Bridge、ECMP、OSPF/BGP 与 VXLAN，但默认未编译 <code>CONFIG_NET_TEAM</code>（LACP 聚合驱动）。若体检提示缺少该模块，执行一次 <code>sudo bash scripts/build-wsl-kernel.sh</code>，按脚本末尾提示写入 <code>%USERPROFILE%\.wslconfig</code> 并在 PowerShell 执行 <code>wsl --shutdown</code> 即可永久开启。原生 Linux 发行版自带该驱动，无需此步骤。
+      <strong>内核能力以体检为准。</strong>若缺少 <code>CONFIG_NET_TEAM</code>，WSL2 用户可在专用环境执行 <code>sudo bash scripts/build-wsl-kernel.sh</code>，按提示配置 <code>%USERPROFILE%\.wslconfig</code>。先保存所有 WSL 工作，再在 PowerShell 执行 <code>wsl --shutdown</code>，该操作会停止所有发行版。原生 Linux 请检查发行版模块。
     </div>
 
     <h3>步骤 2：启动与停止实验台</h3>
     <pre><code># 后台守护启动（默认监听 http://127.0.0.1:8765）
 sudo bash start-workbench.sh
+sudo bash start-workbench.sh --status
+# 确认测试、编译、升级已结束，再重启服务
+sudo bash restart-workbench.sh
 
 # 停止服务
 sudo bash stop-workbench.sh</code></pre>
@@ -108,11 +115,16 @@ sudo bash stop-workbench.sh</code></pre>
 
   <section id="sec-presets">
     <h2>2. 内置实验拓扑一键体验</h2>
-    <p>顶部「实验模板」选中实验后点「搭建 / 恢复」。除下列三种拓扑外，实验 B 创建 SONiC PortChannel 和 VLAN 20 打流路径，实验 C 创建双 Leaf 双活环境并打开第 6 页签「M-LAG 双活实验」。</p>
+    <p>顶部「实验模板」选中实验后点「搭建 / 恢复」。下拉选择本身不会创建节点。按提示选择合并或清空重建；重名、缺镜像或接线冲突时先看顶部错误详情和第 11 页签命令日志。普通 Linux 拓扑不要求 Docker；VS 需 Docker 和可信的 <code>docker-sonic-vs:latest</code> 镜像。</p>
+    <ul>
+      <li><strong>实验 B：</strong>等待双端 LACP 各选中两口。在第 10 页签从 sw-srv3（10.20.0.3）Ping sw-srv2（10.20.0.2）。前者 eth0、eth1 通过 bond0 接入 Ethernet0、Ethernet4；后者经 Ethernet8 接 VLAN 20。第 14 页签可验证三库、双向 Ping、分担和倒换。</li>
+      <li><strong>实验 C：</strong>先用 <code>sudo bash scripts/build-app.sh iccpd</code> 准备组件。搭建后在第 6 页签核对 ICCP 同步、双归 bond 和 Spine 邻居，启动探测，再逐项注入并恢复成员口、Peer-Link、Keepalive、双断、上联、iccpd 重启、Leaf 断电。恢复后确认 24 条子流及会话，不把故障期间的中断当成无损。</li>
+      <li><strong>LLDP B：</strong>与实验 B 不同，使用双 VS 四链路。第 5 页签核对端口对应、邻居、收发计数与 TLV，修改服务后等待通告刷新。</li>
+    </ul>
     <div class="grid-3">
       <div class="preset-card">
         <h4>🚇 数据中心 VXLAN (2-Spine × 3-Leaf × 3-Host)</h4>
-        <p>标准三层 Clos 架构：双 Spine 三层 ECMP 转发（MTU 1550），3 台 Leaf 组建 VNI 100（头端复制 + 动态 MAC 学习），3 台主机同处 <code>10.100.0.1~3/24</code> 跨三层二层直通。启动 32 流发包可直观观测双 Spine 50%:50% 负载均摊与旁路主机零泛洪。</p>
+        <p>双 Spine 三层 ECMP（MTU 1550），3 台 Leaf 组建 VNI 100，3 台主机使用 <code>10.100.0.1~3/24</code>。先验证互通，再启动 32 流观察两条上联是否都有流量；哈希分担不保证刚好各占一半。</p>
       </div>
       <div class="preset-card">
         <h4>⚡ 二层数据中心 (双交换机 LACP Trunk + VLAN)</h4>
@@ -126,10 +138,10 @@ sudo bash stop-workbench.sh</code></pre>
   </section>
 
   <section id="sec-builder">
-    <h2>3. 在线自定义网络搭建（4 组 13 个功能页签）</h2>
+    <h2>3. 在线自定义网络搭建（4 组 14 个功能页签）</h2>
     <table>
       <tr><th style="width:230px;">分组 / 工具栏页签</th><th>核心用途与操作要点</th></tr>
-      <tr><td><strong>1. 📦 节点管理 (netns / 容器)</strong></td><td>L1 底座：创建、重命名或删除独立的 <code>ip netns</code>、<code>sonic-vs</code> 交换机或 <code>Linux</code> 主机容器节点。</td></tr>
+      <tr><td><strong>1. 📦 节点管理 (netns / 容器)</strong></td><td>创建 netns、Linux 主机或 SONiC VS。VS 先创建网络壳，再接线、启动；新增接口标记待重启时先保存再重启。物理交换机使用独立折叠面板 <a href="#sec-physical">接入物理 SONiC</a>。</td></tr>
       <tr><td><strong>2. 🔌 连线管理 (veth / 端口)</strong></td><td>L1 底座：在任意两个节点之间拉虚拟网线（自动防同名冲突），支持行内重命名网口与上下游依赖关系安全校验。</td></tr>
       <tr><td><strong>3. 🔗 链路聚合与网桥 (LAG / Bridge)</strong></td><td>L2 二层：一键拉起 <code>teamd</code> LACP 聚合口、Linux 二层交换网桥（<code>bridge</code>）或 SONiC PortChannel / M-LAG 卡片，支持行内动态增删成员口。</td></tr>
       <tr><td><strong>4. 🏷️ 二层 VLAN 与 MAC 表</strong></td><td>L2 二层：为网桥端口配置 <code>Access PVID</code> 或 <code>Trunk VIDs</code>，创建 802.1Q SVI 三层网关口，实时查看交换机 FDB MAC 转发表。</td></tr>
@@ -141,13 +153,16 @@ sudo bash stop-workbench.sh</code></pre>
       <tr><td><strong>10. 🏓 Ping 连通性测试</strong></td><td>诊断测试：任选源节点向目标 IP 发起 ICMP 探测，快速验证二/三层连通性、TTL 跳数变化与往返时延。</td></tr>
       <tr><td><strong>11. 📜 控制台与命令日志</strong></td><td>诊断测试：在任意命名空间或容器内执行命令，支持高频关键词下拉补全与点击快筛，日志按容量自动轮转并对单条超长输出做首尾保留截断。</td></tr>
       <tr><td><strong>12. 🔧 编译与版本管理</strong></td><td>研发工具：准备源码和 SDK 后选择组件、检查差异、编译并备份部署，或打包带标签的自研镜像。操作会重启进程，可能中断流量。</td></tr>
-      <tr><td><strong>13. 🧪 自动化测试中心</strong></td><td>自动化验证：先按协议运行只读检查。主动探测可能断链，完整回归会清空并重建拓扑。报告支持 HTML 和 JSON。</td></tr>
+      <tr><td><strong>13. ISSU 无损升级</strong></td><td>在实验 B/C 选择对象、检查版本并预检。演练也可能中断业务，见<a href="#sec-issu">操作与限制</a>。</td></tr>
+      <tr><td><strong>14. 🧪 自动化测试中心</strong></td><td>选择内置或自定义用例，先跑只读检查。主动探测和完整回归需确认，见<a href="#sec-tests">模式、报告与恢复</a>。</td></tr>
     </table>
   </section>
 
   <section id="sec-traffic-pcap">
     <h2>4. 持续发流压测与在线 Wireshark 级抓包解码</h2>
     <ul>
+      <li><strong>监控与发流：</strong>添加发送端成员口与接收端接口到监控。实验 B 选择 sw-srv3 → sw-srv2，源地址 10.20.0.3，目标 10.20.0.2。先以 200 pps 跑单流，再停流改为 32 流；对比两口 TX 增量和接收端 RX。没有流量时先检查地址、路由、聚合协商和接收端。完成后停止发流。</li>
+      <li><strong>抓包验证：</strong>选接收侧 eth0，过滤 ICMP 并限制包数和时长，再从第 10 页签 Ping。先确认有请求和应答；显示过滤仅改变列表，采集过滤须在启动抓包前设置。请在切换实验前下载所需报文。</li>
       <li><strong>画布交互技巧</strong>：拖拽节点标题栏任意摆放位置、拖拽空白处平移画布、<code>Ctrl + 滚轮</code> 无级缩放、<code>Ctrl + Z</code> 撤销移动；右下角可拖拽拉高画布高度。</li>
       <li><strong>三态列排序</strong>：所有资源表、抓包表和 Syslog 日志表点击表头均可切换 <strong>原始顺序 (▬) → 升序 (▲) → 降序 (▼)</strong>，支持 IPv4 地址数值大小比较。</li>
       <li><strong>在线抓包拆解</strong>：点击任意接口监控卡片上的 <strong><code>🦈 抓包</code></strong> 按钮即可展开三栏抓包分析器（支持预设过滤按钮如 <code>LACP (0x8809)</code>、<code>VXLAN 隧道(4789)</code>、<code>M-LAG ICCP(8888)</code>、<code>ARP + ICMP</code>、<code>OSPF + BGP</code>），点击单条报文即可查看逐层协议树与 Hex 十六进制字节对照，或点击 <strong><code>💾 下载 .pcap</code></strong> 保存到本地。</li>
@@ -159,6 +174,8 @@ sudo bash stop-workbench.sh</code></pre>
     <ul>
       <li><strong>保存模板</strong>：输入名称保存受管节点、连线、网络配置、画布和监控、发流、抓包及日志参数。顶部「我的实验」恢复时不会自动发流或抓包。实验 C 按标准配置重建，不回放故障和临时修改。</li>
       <li><strong>清空前备份</strong>：顶部「实验模板 → 自动备份与快照」可恢复清空前的实验。恢复该备份本身时不再覆盖备份。</li>
+      <li><strong>分组与导出：</strong>选择具体连通组后可只保存该组；跨组连线请保存全部。导出的 Shell 脚本用于重放本地配置，不含物理操作、身份凭据或运行时状态。恢复前审核脚本，勿导入不可信模板。</li>
+      <li><strong>WSL 重启：</strong>修改后留出至少 20 秒静默时间生成自动快照。再次打开时核对缺失节点与停止的容器，再选择恢复或忽略。忽略后旧快照可能被覆盖；服务重启不会恢复先前进程、抓包或流量计数。</li>
     </ul>
   </section>
 
@@ -168,15 +185,71 @@ sudo bash stop-workbench.sh</code></pre>
       <li><strong>Q1：两台跨路由器的主机配了 IP 还是 Ping 不通？</strong><br>
         请检查：① 中间路由器节点是否已开启 <code>ip_forward=1</code>（在第 7 页签配路由勾选「同时开转发」或在第 9 页签「高阶网络工具」点击「一键开启三层路由转发」）；② 两端主机是否配置了指向中间路由器接口 IP（注意不是指向自己接口 IP！）的 <code>default</code> 默认网关或回程路由。</li>
       <li><strong>Q2：为什么 Syslog 里搜不到昨天测试时的历史日志？</strong><br>
-        Linux <code>rsyslog</code> 每天凌晨会自动将昨日日志轮转为 <code>/var/log/syslog.1</code>。当搜索无结果时，日志面板会自动弹出提示条，点击其中的「一键同时检索历史轮转日志」即可。</li>
+        轮转时间和保留周期取决于本机配置。检查来源、关键词及 <code>/var/log/syslog.1</code> 等历史文件，在日志面板勾选包含轮转日志后重新检索。</li>
       <li><strong>Q3：VXLAN 大包 Ping（如 <code>ping -s 1472</code>）不通怎么办？</strong><br>
         VXLAN 外层封装会增加 50 字节开销（14B Eth + 20B IP + 8B UDP + 8B VXLAN）。在第 9 页签「高阶网络工具」将底层 Underlay 物理连线接口的 MTU 调大至 <code>1550</code>（或将内层主机口 MTU 调为 <code>1450</code>）即可满载透传。</li>
+    </ul>
+  </section>
+  <section id="sec-physical">
+    <h2>7. 接入物理 SONiC：先规划，再核验</h2>
+    <p><strong>入口：网络搭建工具栏 → 1. 节点管理 → 展开「接入物理 SONiC」。</strong>它不是容器类型下拉框中的选项。若看不到入口，确认已经重启新版本，再按 Ctrl + F5。</p>
+    <ol>
+      <li>没有真机时输入显示名称，保留「仅加入规划（离线）」，点「登记并加入规划」。登记不会联网。成员 A、成员 B、接入口示例为 Ethernet0、Ethernet4、Ethernet8，实际名称以设备端口表为准。</li>
+      <li>每行填写本地节点/接口和物理端口，中间用空格分隔。保存后切回「全部拓扑」查看；本地端点存在才显示虚线。计划接线不会创建网线或接管网卡。</li>
+    </ol>
+    <pre><code>sw-srv3/eth0 Ethernet0
+sw-srv3/eth1 Ethernet4
+sw-srv2/eth0 Ethernet8</code></pre>
+    <p>保存整个模板时保留设备引用、端口和接线，不保存密钥；只存分组不含物理引用。设备登记缺失或身份冲突时停止恢复。清空本地实验会解除引用，保留登记。若只想移出真机，请直接点「解除关联」。</p>
+    <div class="warn">含物理引用时禁用主动探测、完整回归、ISSU 以及专用 M-LAG 编排和内置模板重建。先解除关联再执行这些操作。实验 C 专用模板与物理引用不能一起保存。只读 SSH 已通过模拟服务验证，未验收真实硬件。</div>
+    <h3>管理员配置（可选，仅限可信单用户实验机）</h3>
+    <p>服务端需安装 OpenSSH 客户端，保持 <code>LAB_WEB_HOST=127.0.0.1</code>。通过本机 localhost 或 127.0.0.1 访问。不要开放端口、转发或设置反向代理。使用设备侧受限只读账号；通过 Console 或可信资产记录核对公钥，准备独立 known_hosts 文件。以下地址仅作示例。</p>
+    <p>由服务账号在 Linux 的 <code>/var/lib/sonic-lab-devices/</code> 创建 <code>profiles.json</code>。目录权限 0700，配置、密钥及主机公钥文件均须归服务账号所有，权限 0600。路径为 Linux 绝对路径，不将任何实际凭据放进项目。</p>
+    <pre><code>{
+  "leaf-a": {
+    "host": "192.0.2.10", "port": 22, "user": "labreader",
+    "identity_file": "/var/lib/sonic-lab-devices/reader",
+    "known_hosts": "/var/lib/sonic-lab-devices/leaf-a.hosts",
+    "simulated": false
+  }
+}</code></pre>
+    <p>重启工作台，选择预置别名登记新设备，点「核对身份并测试连接」。通过后可查版本、查询能力、业务端口、LLDP、LACP、VLAN、BGP 和计数器；计数器需填写端口。刷新或重启后若未核验，请重新核验。身份变化时联系管理员核对，不要关闭密钥校验。仅提供固定查询，无远程通用控制台。使用隔离模拟服务时须填回环 IP 并设置 <code>simulated: true</code>，结果不代表真机。</p>
+  </section>
+  <section id="sec-issu">
+    <h2>8. ISSU 操作与限制（第 13 页签）</h2>
+    <div class="warn">仅在可中断的 SONiC VS 实验 B/C 使用。无损是验证目标，不是保证。先保存实验模板和原版本，停止发流、抓包与其他任务，确保有恢复手段。</div>
+    <ol>
+      <li>选单节点或 M-LAG 双机滚动，再选节点、对象、操作。核对运行版本和候选产物，先预检。预检被拦截时查看原因，不要跳过检查。</li>
+      <li>演练保持原版本但会重启组件；升级替换选定组件，要求构建产物有效且版本不同。冷启动对照可能中断业务。整机仅核对镜像，不支持整机换版或回退。</li>
+      <li>实验 C 的 orchagent 滚动路径依次核查 P1 就绪、P2 流量基线、P3 排空和回切，再评估 P4 备机换版与回退、P5 双机滚动和 P6 验收。只有页面开放且预检通过的操作可执行。冷滚动不是在线热替换。双机按实际角色先备后主，在检查点核对后再继续。</li>
+      <li>观察分阶段日志和双向 UDP 的发送、接收、重复、缺包及最长间断。实验 B 测 srv3 ↔ srv2；实验 C 测 Server1 ↔ Spine，不覆盖单归主机。停止后等恢复完成，检查 ICCP、bond、ECMP 与连通性；已完成的另一台不保证自动回退。</li>
+    </ol>
+    <p>teamd 需要 LACPDU 保存恢复支持；iccpd 双机仅演练原版本；mclagsyncd 和 bgpd 的热演练受限。新建 C 时可按需设置 <code>MCLAG_ISSU_GR</code> 和 <code>MCLAG_ISSU_INDEPENDENT_MUX</code>，后者要求内核支持 coupled_control，均默认关闭。不把 GR 协商成功视为业务无损。</p>
+  </section>
+  <section id="sec-tests">
+    <h2>9. 自动化测试与恢复（第 14 页签）</h2>
+    <ol>
+      <li><strong>只读检查：</strong>刷新用例，按协议选择。实验 B 可从节点、LACP 和三库开始；已关联且核验的物理设备会出现端口、LACP、LLDP、BGP 检查。物理 LACP 需指定两个不同成员并在同一组中选中。跳过表示条件不满足，不等于通过。</li>
+      <li><strong>自定义用例：</strong>展开表单选本地节点、接口和阈值。例如 sw-srv3 的 bond0 选中数为 2。链路状态、成员数、计数增量、双口分担为只读；计数与分担不自动发包。Ping 是主动探测。可编辑、删除，保存拓扑模板后随模板恢复。</li>
+      <li><strong>主动探测：</strong>先停止已有发流和抓包，勾选并确认影响。实验 B 支持双向 Ping、单流、32 流和短暂关闭 srv3 的 eth0 后恢复。检查流量是否转移并重新分担。</li>
+      <li><strong>完整回归：</strong>选择内置脚本并确认后，独立备份、清空、串行验证并重建原拓扑。会中断业务，不恢复运行时状态。待处理快照和停止的容器要先处理。停止或失败后仍需等恢复结束，单独核对「恢复」结果。失败时保留 <code>/var/lib/sonic-lab-tests/</code> 下的备份，核对当前环境后再重试恢复。</li>
+      <li><strong>读报告：</strong>对照预期、实测、耗时与跳过原因，修正配置后重跑失败项。用命令日志和抓包追查，下一轮之前下载 HTML / JSON 报告。</li>
+    </ol>
+    <p>ISSU-01～05 为只读；06～09、17、18 需单独确认并通过预检；10～16 尚无隔离恢复环境，未开放。列入目录不代表可以执行。命令行运行 <code>python3 scripts/lab-regression.py --help</code> 或 <code>python3 scripts/lab-nodes-smoke.py --help</code> 查看场景。直接运行脚本不等同于网页的完整备份流程。</p>
+  </section>
+  <section id="sec-ops">
+    <h2>10. 日志、编译与回退</h2>
+    <ul>
+      <li>系统日志按来源、关键词、条数筛选，可隐藏噪声和包含轮转日志。第 11 页签记录工作台执行的命令，支持只看报错、记录轮询、下载和清空。<code>CMD_LOG_MAX_MB</code> 控制轮转，<code>CMD_LOG_ENTRY_KB</code> 控制单条截断。不要输入密钥，分享前检查日志内容。</li>
+      <li>控制台「自动」在 SONiC 内执行 show、config、vtysh；检查 Linux 接口选网络命名空间。确认目标和执行位置再运行命令。物理设备只能经第 1 页签查询。</li>
+      <li>第 12 页签：按 <a href="/README.md">README</a> 准备源码和 SDK。选组件、查看差异、检查编译命令，再构建并核对产物。部署前保存模板并确认目标节点，部署后复查版本、邻居和流量；不符合预期时从备份回退并重测。可派生带标签镜像，删除前检查容器及模板引用。宿主 teamd 与容器版分开管理，切回系统版本后检查实际进程路径。</li>
     </ul>
   </section>
 </main>
 <script>
   if (!location.protocol.startsWith('http')) {
     document.getElementById('openWbBtn').href = 'http://127.0.0.1:8765/';
+    document.querySelectorAll('a[href="/README.md"]').forEach(a => a.href = '../README.md');
   }
 </script>
 </body>

@@ -36,12 +36,13 @@
   <div class="row">
     <strong>自动化测试中心</strong>
     <select id="lt-mode" aria-label="测试模式">
-      <option value="read">只读检查</option><option value="active">主动探测</option><option value="full">完整回归 · 重建环境</option>
+      <option value="read">只读检查</option><option value="active">主动探测与 ISSU 演练</option><option value="full">完整回归 · 重建环境</option>
     </select>
     <button id="lt-all">全选</button><button id="lt-none">清空选择</button><span id="lt-count"></span>
     <button id="lt-start" class="teal lt-push" disabled>▶ 开始测试</button>
     <button id="lt-stop" disabled>停止</button><button id="lt-failed" disabled>重跑失败项</button>
   </div>
+  <div id="lt-bound" class="lt-box lt-warn" hidden>已绑定物理设备，仅允许只读检查。请展开已核验设备，勾选要在本机启动的检查。模拟 SSH 结果不代表真机状态。解除全部绑定后才能主动探测、完整回归或恢复。</div>
   <div id="lt-risk" class="lt-box" hidden><label><input type="checkbox" id="lt-confirm"> <span id="lt-warning"></span></label></div>
   <div class="row"><label><input id="lt-applicable" type="checkbox" checked> 只显示适用用例</label>
     <span id="lt-availability"></span><span>取消勾选可查看全部用例及不可用原因。</span></div>
@@ -112,11 +113,11 @@
     const labels = { pending:"待执行", running:"执行中", pass:"通过", fail:"失败", skipped:"跳过", cancelled:"已取消" };
     const risks = {
       read:"",
-      active:"我确认允许发送探测报文；若选择倒换，将短暂关闭 srv3 的 eth0，再恢复链路。",
+      active:"我确认允许发送探测报文；若选择倒换，将短暂关闭 srv3 的 eth0，再恢复链路。ISSU 原位演练会重启当前实验进程，可能中断业务，需再次确认。",
       full:"我确认仅运行内置脚本：先备份当前实验，再清空环境并重建测试拓扑，结束后清空测试环境并从备份重建原实验。正在运行的进程（含发流、抓包）不会恢复。请先保存重要数据，期间不要修改环境。"
     };
     let custom = [], catalog = [], job = {}, pending = false, ready = false, busy = false;
-    let timer, sequence = 0, restored, selected = new Set();
+    let timer, sequence = 0, restored, selected = new Set(), physicalBound = false;
     const results = () => job.results || [];
     const failures = () => results().filter(r => r.status === "fail");
     const selectable = "input[data-case]:enabled";
@@ -138,10 +139,12 @@
         parent.indeterminate = checked > 0 && checked < total;
         group.querySelector("summary").textContent = `${parent.dataset.group} · 已选 ${checked}/${total}` + (unavailable ? ` · 不可用 ${unavailable}` : "");
       }
-      el("start").disabled = locked || !count || (mode() !== "read" && !el("confirm").checked);
+      el("bound").hidden = !physicalBound;
+      for (const option of el("mode").options) option.disabled = physicalBound && option.value !== "read";
+      el("start").disabled = locked || !count || (mode() !== "read" && (physicalBound || !el("confirm").checked));
       el("stop").disabled = busy || !job.running || job.stopping;
-      el("failed").disabled = locked || !failures().length;
-      el("retry").disabled = busy || job.running || !ready;
+      el("failed").disabled = locked || !failures().length || (physicalBound && job.mode !== "read");
+      el("retry").disabled = busy || job.running || !ready || physicalBound;
       el("pending").hidden = !pending;
       el("fields").disabled = busy || job.running || pending || mode() === "full";
       el("refresh").disabled = busy;
@@ -326,6 +329,8 @@
         const previous = job;
         job = data.job || {};
         pending = !!data.pending;
+        physicalBound = !!data.physical_bound;
+        if (physicalBound && mode() !== "read") el("mode").value = "read";
         // 普通轮询和操作响应不含适用性评估，保留上次评估的目录。
         if (assess && Array.isArray(data.catalog)) {
           catalog = data.catalog;
@@ -354,7 +359,12 @@
     }
     function start() {
       if (el("start").disabled) return;
-      return request("start", {mode:mode(), ids:ids(), custom:getTestCases(), confirmed:el("confirm").checked, ui_state:captureCurrentUiState()});
+      const chosen = ids();
+      const rehearsals = catalog.filter(c => c.protocol === "ISSU" && c.mode === "active" && chosen.includes(c.id));
+      if (rehearsals.length && !confirm("确认执行以下实验？可能中断业务，不替换版本，不重建环境。\n" +
+          rehearsals.map(c => `${c.title} · ${c.risk} · ${c.expected}`).join("\n"))) return;
+      return request("start", {mode:mode(), ids:chosen, custom:getTestCases(), confirmed:el("confirm").checked,
+        issu_confirmed:rehearsals.map(c => c.id), ui_state:captureCurrentUiState()});
     }
     el("start").onclick = start;
     el("stop").onclick = () => request("stop", {confirmed:true});
@@ -406,6 +416,7 @@
         if (!el("edit").options.length) edit();
         el("mode").value = targetMode;
         await request("status", undefined, true);
+        if (!ready || (physicalBound && targetMode !== "read")) return false;
         const eligible = catalog.filter(c => c.mode === targetMode && c.protocol === protocol && !c.reason).map(c => c.id);
         if (!eligible.length) {
           el("applicable").checked = false;

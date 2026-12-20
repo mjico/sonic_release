@@ -7,6 +7,7 @@
 #   sudo bash start-workbench.sh --fg          # 前台启动 (Ctrl+C 退出)
 #   sudo bash start-workbench.sh --status      # 查看当前运行状态与监听端口
 #   sudo bash start-workbench.sh --stop        # 停止实验台服务
+#   sudo bash start-workbench.sh --restart     # 重启 Web 服务并检查 HTTP
 #   sudo bash start-workbench.sh --enable-boot # 注册 systemd 自启 (WSL/Linux 启动自动拉起)
 # ==============================================================================
 set -euo pipefail
@@ -142,22 +143,43 @@ case "$ACTION" in
     echo "[OK] 已开启 systemd 自启 (${SERVICE_NAME}.service)，后续 WSL/Linux 启动时将自动拉起 8765 服务！"
     exit 0
     ;;
-  --start|start|"")
-    require_root
-    if [[ "$(check_http_alive)" == "200" ]]; then
+  --start|start|""|--restart|restart)
+    require_root "$ACTION"
+    if [[ "$ACTION" == *restart ]]; then
+      if has_systemd; then
+        systemctl restart "${SERVICE_NAME}.service"
+      else
+        # Only stop this checkout's listener, not arbitrary processes on the port.
+        for pid in $(fuser "${PORT}/tcp" 2>/dev/null || true); do
+          if grep -Fxzq -- "$ROOT_DIR/scripts/wsl-syslog-web.py" "/proc/$pid/cmdline"; then
+            kill -TERM "$pid"
+            for _ in {1..50}; do
+              kill -0 "$pid" 2>/dev/null || break
+              sleep 0.1
+            done
+          fi
+        done
+        if ! command -v fuser >/dev/null || fuser "${PORT}/tcp" >/dev/null 2>&1; then
+          echo "[ERROR] 缺少 fuser 或端口 ${PORT} 仍被占用，已取消重启。"
+          exit 1
+        fi
+        setsid python3 "$ROOT_DIR/scripts/wsl-syslog-web.py" --host "$HOST" --port "$PORT" </dev/null >>"$RUNTIME_LOG" 2>&1 &
+      fi
+    elif [[ "$(check_http_alive)" == "200" ]]; then
       do_status
       exit 0
-    fi
-    prepare_runtime
-    : > "$RUNTIME_LOG"
-    if has_systemd; then
-      install_systemd_unit
-      systemctl restart "${SERVICE_NAME}.service"
     else
-      if command -v fuser >/dev/null 2>&1; then
-        fuser -k "${PORT}/tcp" >/dev/null 2>&1 || true
+      prepare_runtime
+      : > "$RUNTIME_LOG"
+      if has_systemd; then
+        install_systemd_unit
+        systemctl restart "${SERVICE_NAME}.service"
+      else
+        if command -v fuser >/dev/null 2>&1; then
+          fuser -k "${PORT}/tcp" >/dev/null 2>&1 || true
+        fi
+        setsid python3 "$ROOT_DIR/scripts/wsl-syslog-web.py" --host "$HOST" --port "$PORT" </dev/null >>"$RUNTIME_LOG" 2>&1 &
       fi
-      setsid python3 "$ROOT_DIR/scripts/wsl-syslog-web.py" --host "$HOST" --port "$PORT" </dev/null >>"$RUNTIME_LOG" 2>&1 &
     fi
 
     for _ in 1 2 3 4 5 6; do
@@ -169,11 +191,11 @@ case "$ACTION" in
     done
 
     echo "[ERROR] 服务启动超时，最近日志输出如下："
-    cat "$RUNTIME_LOG" 2>/dev/null || true
+    tail -n 30 "$RUNTIME_LOG" 2>/dev/null || true
     exit 1
     ;;
   *)
-    echo "用法: sudo bash start-workbench.sh [--start | --fg | --status | --stop | --enable-boot]"
+    echo "用法: sudo bash start-workbench.sh [--start | --restart | --fg | --status | --stop | --enable-boot]"
     exit 1
     ;;
 esac

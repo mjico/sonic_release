@@ -20,7 +20,6 @@
 """
 
 import argparse
-import os
 import re
 import signal
 import socket
@@ -32,26 +31,15 @@ SAFE_NAME_RE = re.compile(r"^[a-zA-Z0-9_.:-]+$")
 
 
 def wrap_scope_cmd(scope: str, py_args: list[str]) -> list[str]:
-    if not scope or scope == "host":
+    if scope == "host":
         return [sys.executable] + py_args
     if ":" not in scope:
         raise ValueError(f"非法 scope 格式: {scope}")
     kind, name = scope.split(":", 1)
     if not SAFE_NAME_RE.match(name):
         raise ValueError(f"非法命名空间或容器名: {name}")
-    if kind == "netns":
-        return ["ip", "netns", "exec", name, "python3"] + py_args
-    if kind == "docker":
-        # 工作台容器节点经句柄用 WSL 的 python3（节点镜像里不一定有 python3）
-        here = os.path.dirname(os.path.abspath(__file__))
-        if here not in sys.path:
-            sys.path.insert(0, here)
-        import lab_nodes
-        if lab_nodes.is_managed(name):
-            lab_nodes.ensure_handle(name)
-            return ["ip", "netns", "exec", name, "python3"] + py_args
-        return ["docker", "exec", "-i", name, "python3"] + py_args
-    raise ValueError(f"不支持的 scope 类型: {kind}")
+    from device_adapter import local
+    return local(scope).prefix("traffic") + ["python3"] + py_args
 
 
 def run_sink_worker(port: int):

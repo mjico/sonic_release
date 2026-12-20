@@ -19,6 +19,7 @@ if _THIS_DIR not in sys.path:
     sys.path.insert(0, _THIS_DIR)
 import cmd_logger
 import lab_nodes
+from device_adapter import container_prefix
 
 PORT_RE = re.compile(r"^Ethernet\d{1,3}$")
 PO_RE = re.compile(r"^PortChannel\d{1,4}$")
@@ -64,7 +65,7 @@ _SNAPSHOT_SKIP_RE = re.compile(
 
 def _dexec(name: str, args: list[str], cmds: list[str] | None, timeout: float = 30.0,
            check: bool = True) -> subprocess.CompletedProcess:
-    cmd = ["docker", "exec", name] + args
+    cmd = container_prefix(name) + args
     if cmds is not None:
         cmds.append(cmd_logger.format_cmd_str(cmd))
     try:
@@ -78,7 +79,7 @@ def _dexec(name: str, args: list[str], cmds: list[str] | None, timeout: float = 
 
 
 def _query(name: str, args: list[str], timeout: float = 8.0) -> subprocess.CompletedProcess:
-    return cmd_logger.run_logged(["docker", "exec", name] + args, category="SONIC_CFG", timeout=timeout, is_poll=True)
+    return cmd_logger.run_logged(container_prefix(name) + args, category="SONIC_CFG", timeout=timeout, is_poll=True)
 
 
 def _write_file(name: str, path: str, text: str, cmds: list[str] | None):
@@ -1021,21 +1022,24 @@ def _fill_port_stubs(name: str, cmds: list[str]) -> list[str]:
     return missing
 
 
-def warm_restart_swss(name: str, cmds: list[str]) -> dict:
+def warm_restart_swss(name: str, cmds: list[str], *, keep_neighsyncd=False) -> dict:
     """打开 warm_restart 后依次停、起 orchagent 与各 cfgmgr：进程从 APPL_DB / ASIC_DB 恢复现场，不重新下发硬件对象。
     成功的标志是 ASIC_DB 对象数前后一致（补建的 hostif 除外）、各进程 restore_count 加 1；期间内核转发面一直在转发"""
     status = _query(name, ["supervisorctl", "status", "orchagent", "syncd"]).stdout or ""
     if not all(re.search(rf"^{d}\s+RUNNING", status, re.M) for d in ("orchagent", "syncd")):
         raise ValueError(f"{name} 的 orchagent / syncd 没在运行，热重启无从恢复：先重启这台 SONiC 容器")
+    # A daemon-only ISSU keeps kernel neighbours intact; VS does not run
+    # the system warmboot neighbour restoration service.
+    restart = [d for d in SWSS_WARM_DAEMONS if not (keep_neighsyncd and d == "neighsyncd")]
     filled = _fill_port_stubs(name, cmds)
     before, counts0 = _asic_counts(name), _warm_states(name)
     _dexec(name, ["config", "warm_restart", "enable", "swss"], cmds)
     t0 = time.monotonic()
     states: dict[str, dict] = {}
     try:
-        for d in SWSS_WARM_DAEMONS:
+        for d in restart:
             _dexec(name, ["supervisorctl", "stop", d], cmds, check=False)
-        for d in SWSS_WARM_DAEMONS:
+        for d in restart:
             _dexec(name, ["supervisorctl", "start", d], cmds, check=False)
         for _ in range(60):
             states = _warm_states(name)
