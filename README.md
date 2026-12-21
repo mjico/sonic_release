@@ -19,10 +19,23 @@ sudo python3 -B scripts/wsl-syslog-web.py --host 127.0.0.1
 
 访问 [工作台](http://127.0.0.1:8765/) 或 [图文操作说明](http://127.0.0.1:8765/docs/)。保持前台终端打开。先选「实验模板」，点顶部「第三方组件管理」查看缺项；首次打开只检查本机，不下载。按提示手动处理系统依赖，确认需要的下载和构建步骤，点「复检」后返回原操作。无需装齐「全部组件」里的开发工具。清空或恢复模板前先保存所需配置。
 
-- 可选的传统安装为 `sudo bash install.sh`，会安装系统依赖并启动服务。`sudo bash install.sh --check` 可能加载模块、临时创建探测接口。如缺少 `CONFIG_NET_TEAM`，WSL2 用户可在专用实验环境运行 `sudo bash scripts/build-wsl-kernel.sh`，按提示配置 `.wslconfig`。保存所有 WSL 工作后再从 PowerShell 执行 `wsl --shutdown` 并重新进入。该操作会停止所有 WSL 实例。
+- 可选的传统安装为 `sudo bash install.sh`，会安装系统依赖并启动服务。只做体检用 `sudo bash install.sh --check`，其中 [LACP 内核检查](#wsl-team) 不加载模块、不创建接口。
 - 如需改为后台运行，先停止前台实例，再执行 `sudo bash start-workbench.sh`。启动脚本会尝试加载模块并启动 rsyslog。
 - 查看状态：`sudo bash start-workbench.sh --status`。停止：`sudo bash stop-workbench.sh`。启停脚本会管理系统服务和端口，请先确认端口未被其他程序使用。
 - 若克隆到 Windows 盘，安装后也可双击 `start-workbench.bat` / `stop-workbench.bat`（默认发行版 `Ubuntu-24.04`、端口 `8765`）。自定义环境可复制 `lab.env.example` 为 `lab.env`，修改后用 Linux 命令启停。
+
+<a id="wsl-team"></a>
+
+## LACP 内核检查与 WSL2 安装排错
+
+`sudo bash install.sh --check` 与「第三方组件管理 → 实验 A / B」同时检查 TEAM 和 LOADBALANCE。两项就绪即可跳过内核编译。若显示「无法确认」，请核对当前内核配置和模块包；模块版可运行 `sudo modprobe -a team team_mode_loadbalance` 后复检。
+
+只有 WSL2 确认缺少支持且实验需要 LACP 时，才在专用实验环境运行 `sudo bash scripts/build-wsl-kernel.sh`。脚本在安装依赖前试写输出目录，编译成功会替换目标文件，需要保留旧内核请先备份。
+
+- **无法探测 Windows 用户目录或试写失败**：检查 WSL 互操作、Windows 盘挂载和写权限。在 `lab.env` 只保留一项 `WSL_KERNEL_OUT=/mnt/c/Users/<Windows用户名>/wsl-kernel/bzImage-team`，按实际目录替换用户名。手填路径优先于同文件内的 `auto`。
+- **旧脚本提示 `CONFIG_NET_TEAM_MODE_LACP` 未开启**：LACP 由用户态 `teamd` 实现，构建只需内建 `CONFIG_NET_TEAM=y` 和 `CONFIG_NET_TEAM_MODE_LOADBALANCE=y`。更新项目后重跑构建脚本，无需删除已下载的内核源码。
+
+构建成功后按脚本提示更新 `%USERPROFILE%\.wslconfig`。保存所有 WSL 工作，再从 PowerShell 执行 `wsl --shutdown`（停止所有发行版），重新进入项目目录运行 `sudo bash install.sh --check`。
 
 ## 已安装版本如何更新
 

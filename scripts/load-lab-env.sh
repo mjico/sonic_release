@@ -10,7 +10,7 @@ export REPO_ROOT="$(cd "$_LOADER_DIR/.." && pwd)"
 _load_kv_file() {
   local file="$1"
   [[ -f "$file" ]] || return 0
-  local line key val
+  local line key val kernel_out=""
   while IFS= read -r line || [[ -n "$line" ]]; do
     line="${line%$'\r'}"
     # 去首尾空白
@@ -30,6 +30,16 @@ _load_kv_file() {
     else
       val="${val%% #*}"
       val="${val%"${val##*[![:space:]]}"}"
+    fi
+    # 同一份 lab.env 中，手填路径优先于模板残留的 auto。
+    if [[ "$2" == override && "$key" == WSL_KERNEL_OUT ]]; then
+      if [[ -n "$kernel_out" && ( -z "$val" || "$val" == auto ) ]]; then
+        echo "WARN: $file 中 WSL_KERNEL_OUT 重复，保留显式路径：$kernel_out" >&2
+        continue
+      fi
+      if [[ "$val" != auto ]]; then
+        kernel_out="$val"
+      fi
     fi
     # 仅在外部调用者未通过环境变量显式指定时赋值（或由后加载的 lab.env 覆盖模板）
     if [[ "$2" == "override" || -z "${!key+x}" ]]; then

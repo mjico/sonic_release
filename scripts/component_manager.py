@@ -1,7 +1,6 @@
 """Read-only local inventory and single-flight, explicitly approved preparation jobs."""
 import copy
 from contextlib import nullcontext
-import gzip
 import os
 from pathlib import Path
 import re
@@ -19,6 +18,7 @@ import component_sources
 import lab_config
 import mclag_vs_lab
 import op_logger
+import team_kernel
 
 
 SCENES = {
@@ -63,22 +63,6 @@ def _ready(rows):
     return all(row["state"] == "ready" for row in rows)
 
 
-def _team_supported():
-    if Path("/sys/module/team").is_dir():
-        return True
-    for path, reader in (("/proc/config.gz", gzip.open), ("/boot/config-" + os.uname().release, open)):
-        try:
-            with reader(path, "rt") as config:
-                for line in config:
-                    if line.strip() == "# CONFIG_NET_TEAM is not set":
-                        return False
-                    if line.startswith("CONFIG_NET_TEAM="):
-                        return True
-        except OSError:
-            continue
-    return None
-
-
 def catalog(scene, images=()):
     if scene not in SCENES or len(images) > 32 or any(
             not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._/:@-]{0,254}", img) for img in images):
@@ -113,14 +97,13 @@ def catalog(scene, images=()):
         tools("ssh", "OpenSSH 客户端（不连接设备）", "ssh", "openssh-client")
     if all_items or scene in ("lab_a", "l2_dc_vlan", "lab_b_vs"):
         tools("lacp", "宿主机 LACP", "teamd teamdctl", "libteam-utils")
-        support = _team_supported()
-        if support is not None or all_items:
-            add("team_kernel", "内核 CONFIG_NET_TEAM", support, "未启用或无法确认 team 驱动",
-                "# Linux：sudo modprobe team；若内核缺少驱动，需更换支持 NET_TEAM 的内核。\n"
-                "# WSL：sudo bash scripts/build-wsl-kernel.sh，按提示设置 .wslconfig；\n"
-                "# 保存所有 WSL 会话后在 PowerShell 运行 wsl --shutdown，再启动工作台。")
-            if support is None:
-                rows[-1]["state"] = "unknown"
+        state, detail = team_kernel.check()
+        rows.append(dict(id="team_kernel", label="LACP 内核支持 · TEAM / LOADBALANCE",
+                         state=state, detail=detail,
+                         hint="sudo modprobe -a team team_mode_loadbalance\n"
+                              "# 加载后复检。Linux 请检查当前内核的模块包；WSL 缺少驱动时执行\n"
+                              "# sudo bash scripts/build-wsl-kernel.sh，按提示设置 .wslconfig。\n"
+                              "# 保存所有 WSL 会话后在 PowerShell 运行 wsl --shutdown，再启动工作台。"))
     if all_items or scene in VS or images or scene == "issu":
         tools("links", "端口与网络空间工具", "ethtool nsenter", "ethtool util-linux")
     if all_items or scene in ("lab_c", "routing"):

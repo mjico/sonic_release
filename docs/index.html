@@ -53,6 +53,7 @@
     }
     code { font-family: Consolas, monospace; background: #eff6ff; color: #1d4ed8; padding: 1px 5px; border-radius: 4px; font-size: 12.5px; }
     pre code { background: none; color: inherit; padding: 0; }
+    #sec-wsl-team { overflow-wrap: anywhere; }
     table { width: 100%; border-collapse: collapse; font-size: 13.5px; margin: 10px 0; }
     th, td { border: 1px solid var(--border); padding: 9px 12px; text-align: left; vertical-align: top; }
     th { background: #f8fafc; color: var(--navy); }
@@ -78,6 +79,7 @@
   <div class="toc">
     <a href="#sec-install">1. 一键安装与启动</a>
     <a href="#sec-components">1.1 第三方组件管理</a>
+    <a href="#sec-wsl-team">1.2 LACP 内核与 WSL2 排错</a>
     <a href="#sec-presets">2. 实验模板与验收</a>
     <a href="#sec-builder">3. 自定义搭建（4 组 14 页签）</a>
     <a href="#sec-traffic-pcap">4. 发流压测与在线抓包拆解</a>
@@ -96,10 +98,10 @@
     <pre><code># 进入包含 install.sh 的仓库或解压目录（需 root 或 sudo 权限）：
 sudo bash install.sh --install-base
 sudo python3 -B scripts/wsl-syslog-web.py --host 127.0.0.1</code></pre>
-    <p>保持终端打开，访问 <a href="http://127.0.0.1:8765/">本机工作台</a>。传统安装 <code>sudo bash install.sh</code> 还会安装系统依赖和启动服务。命令行 <code>--check</code> 可能加载模块或临时创建探测接口。</p>
+    <p>保持终端打开，访问 <a href="http://127.0.0.1:8765/">本机工作台</a>。传统安装 <code>sudo bash install.sh</code> 还会安装系统依赖和启动服务。单独体检使用 <code>sudo bash install.sh --check</code>，其中 TEAM 检查不加载模块、不创建接口。</p>
 
     <div class="warn">
-      <strong>内核能力以体检为准。</strong>若缺少 <code>CONFIG_NET_TEAM</code>，WSL2 用户可在专用环境执行 <code>sudo bash scripts/build-wsl-kernel.sh</code>，按提示配置 <code>%USERPROFILE%\.wslconfig</code>。先保存所有 WSL 工作，再在 PowerShell 执行 <code>wsl --shutdown</code>，该操作会停止所有发行版。原生 Linux 请检查发行版模块。
+      <strong>内核能力以体检为准。</strong>需要 LACP 且 TEAM 或 LOADBALANCE 未就绪时，先看<a href="#sec-wsl-team">内核排错步骤</a>。其他实验无需因此替换内核。
     </div>
 
     <h3>可选：改为后台运行（先停止前台实例）</h3>
@@ -123,6 +125,17 @@ sudo bash stop-workbench.sh</code></pre>
       <li>第 12 页签点「编译依赖」，按固定提交获取源码；已有非空目录不会自动覆盖。检查本地改动与补丁后，再确认构建 SDK 或静态 iccpd。宿主机 teamd 编译会停止进程，须在维护窗口手工执行。</li>
       <li>「按顺序准备」只执行确认清单。关闭面板不会取消任务，可取消时会显示按钮。已完成步骤不会整体回滚。复检后返回原入口重新操作；不会自动清空或重建拓扑。失败时点「查看日志」进入第 11 页签。</li>
     </ol>
+  </section>
+
+  <section id="sec-wsl-team">
+    <h2>1.2 LACP 内核与 WSL2 排错</h2>
+    <p>运行 <code>sudo bash install.sh --check</code>，或在「第三方组件管理」选择实验 A / B。TEAM 和 LOADBALANCE 均就绪就无需编译。若显示「无法确认」，先检查当前内核配置和模块包；若以模块提供，可执行 <code>sudo modprobe -a team team_mode_loadbalance</code> 后复检。</p>
+    <p>仅在 WSL2 确认缺少支持且需要 LACP 时，先备份要保留的同名内核，再从项目根目录运行 <code>sudo bash scripts/build-wsl-kernel.sh</code>。</p>
+    <ul>
+      <li><strong>自动探测或试写失败：</strong>检查 WSL 互操作、Windows 盘挂载和写权限。在 <code>lab.env</code> 只保留一个 <code>WSL_KERNEL_OUT=/mnt/c/Users/&lt;Windows用户名&gt;/wsl-kernel/bzImage-team</code>，按实际路径替换用户名，目标应为文件。</li>
+      <li><strong>旧脚本提示 CONFIG_NET_TEAM_MODE_LACP 未开启：</strong>LACP 由用户态 teamd 实现。若已有 <code>CONFIG_NET_TEAM=y</code> 和 <code>CONFIG_NET_TEAM_MODE_LOADBALANCE=y</code>，更新项目后重跑构建即可，不必删除内核源码。</li>
+    </ul>
+    <p>按构建结果更新 <code>%USERPROFILE%\.wslconfig</code>。保存所有 WSL 工作后，在 PowerShell 执行 <code>wsl --shutdown</code>（会停止所有发行版）。重新进入项目目录，运行 <code>sudo bash install.sh --check</code> 复检。</p>
   </section>
 
   <section id="sec-presets">

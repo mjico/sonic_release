@@ -3,7 +3,7 @@
 # 跨平台一键环境体检与依赖初始化脚本（支持 Native Linux 与 Windows WSL2）
 #
 # 用法：
-#   sudo bash scripts/setup-env.sh           # 默认 --check，可能加载模块或临时探测接口
+#   sudo bash scripts/setup-env.sh           # 默认 --check，TEAM 体检不加载模块、不创建接口
 #   sudo bash scripts/setup-env.sh --install-base # 仅启动工作台所需环境，不取源码或镜像
 #   sudo bash scripts/setup-env.sh --install # 安装系统依赖包 + 启动 rsyslog + 复检
 # ==============================================================================
@@ -41,32 +41,6 @@ detect_distro() {
   fi
 }
 
-check_kernel_team_support() {
-  # 1) 检查 /proc/config.gz (WSL2 常见)
-  if [[ -r /proc/config.gz ]] && zcat /proc/config.gz 2>/dev/null | grep -qE '^CONFIG_NET_TEAM=(y|m)'; then
-    return 0
-  fi
-  # 2) 检查 /boot/config-$(uname -r) (原生 Ubuntu/Debian/RHEL 常见)
-  if [[ -r "/boot/config-$(uname -r)" ]] && grep -qE '^CONFIG_NET_TEAM=(y|m)' "/boot/config-$(uname -r)" 2>/dev/null; then
-    return 0
-  fi
-  # 3) 尝试 modprobe team
-  if modprobe team 2>/dev/null; then
-    if [[ -d /sys/module/team ]]; then
-      return 0
-    fi
-  fi
-  # 4) 兜底实测（需 root）：创建并立即删除临时探测接口（注意 Linux IFNAMSIZ 上限 15 字符）
-  if [[ "$(id -u)" -eq 0 ]]; then
-    local probe_if="tmprb$(($$ % 10000))"
-    if ip link add "$probe_if" type team >/dev/null 2>&1; then
-      ip link del "$probe_if" >/dev/null 2>&1 || true
-      return 0
-    fi
-  fi
-  return 1
-}
-
 do_install() {
   if [[ "$(id -u)" -ne 0 ]]; then
     echo -e "${C_RED}错误：--install 需要 root 权限，请使用 sudo bash scripts/setup-env.sh --install${C_RESET}"
@@ -92,7 +66,7 @@ do_install() {
   fi
 
   info "2/3 按需加载 Linux 网络内核模块 (team / 8021q / bridge / vxlan / vrf)..."
-  for mod in team team_mode_lacp 8021q bridge bonding dummy tun vxlan vrf; do
+  for mod in team team_mode_loadbalance 8021q bridge bonding dummy tun vxlan vrf; do
     modprobe "$mod" 2>/dev/null || true
   done
   # docker0 依赖 bridge 模块：开机未加载时 docker.service 会直接失败；sonic-vs 的端口 tap 依赖 tun
@@ -153,16 +127,19 @@ else
   ok "配置文件: 使用默认模板 $REPO_ROOT/lab.env.example (如需定制可 cp lab.env.example lab.env)"
 fi
 
-# 2. 内核 CONFIG_NET_TEAM 检查
-info "2. Linux 内核网络驱动 (CONFIG_NET_TEAM)"
-if check_kernel_team_support; then
-  ok "内核已支持 CONFIG_NET_TEAM (team 聚合设备可用)"
+# 2. 与网页复用只读检查，不创建接口或加载模块。
+info "2. Linux 内核网络驱动 (TEAM / LOADBALANCE)"
+if ! command -v python3 >/dev/null 2>&1; then
+  fail "缺少 Python 3，请先运行 sudo bash install.sh --install-base"
+elif team_status="$(python3 -B "$SCRIPT_DIR/team_kernel.py")"; then
+  ok "$team_status"
 else
+  fail "${team_status:-无法检查 TEAM / LOADBALANCE，请核对 scripts/team_kernel.py 和 Python 版本}"
+  echo "         若驱动以模块提供，手动运行 sudo modprobe -a team team_mode_loadbalance 后复检。"
   if is_wsl_env; then
-    fail "当前 WSL2 内核未开启 CONFIG_NET_TEAM！微软默认 WSL2 内核不含 team 驱动。"
-    echo "         修复方法: sudo bash scripts/build-wsl-kernel.sh 编译并在 .wslconfig 启用后再重启 WSL"
+    echo "         WSL 缺少驱动时：sudo bash scripts/build-wsl-kernel.sh 编译并在 .wslconfig 启用后重启 WSL"
   else
-    fail "当前 Linux 内核未能加载 team 模块。若为 Ubuntu 云镜像请安装: sudo apt install -y linux-modules-extra-\$(uname -r)"
+    echo "         请检查当前内核的模块包，Ubuntu 可尝试 sudo apt install linux-modules-extra-\$(uname -r)"
   fi
 fi
 

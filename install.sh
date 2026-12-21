@@ -5,7 +5,7 @@
 # 用法：
 #   sudo bash install.sh            # 一键安装系统运行时依赖 + 加载内核模块 + 环境体检
 #   sudo bash install.sh --install-base # 最小安装，后续在工作台按实验准备
-#   sudo bash install.sh --check    # 命令行体检可能加载模块或创建临时探测接口
+#   sudo bash install.sh --check    # TEAM 体检不加载模块、不创建接口
 # ==============================================================================
 set -euo pipefail
 

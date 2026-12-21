@@ -103,7 +103,7 @@ prepare_runtime() {
       mv -f "$RUNTIME_LOG" "${RUNTIME_LOG}.1" 2>/dev/null || : > "$RUNTIME_LOG"
     fi
   fi
-  for mod in team team_mode_lacp 8021q bridge vxlan vrf; do
+  for mod in team team_mode_loadbalance 8021q bridge vxlan vrf; do
     modprobe "$mod" 2>/dev/null || true
   done
   if has_systemd; then
