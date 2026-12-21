@@ -793,8 +793,9 @@ def smoke_test() -> list[dict]:
 
 def setup(progress: Progress) -> dict:
     progress.total = 12
-    progress.step("环境检查与自动修复")
-    pf = preflight(fix=True, progress=progress)
+    guided = bool(os.environ.get("_WB_GUIDED"))
+    progress.step("环境检查" if guided else "环境检查与自动修复")
+    pf = preflight(fix=not guided, progress=progress, required_only=guided)
     bad = [c for c in pf["checks"] if c["required"] and not c["ok"]]
     if bad:
         raise LabError("环境检查未通过：" + "；".join(f"{c['msg']}（修复：{c['fix']}）" for c in bad))

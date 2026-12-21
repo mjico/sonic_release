@@ -20,6 +20,7 @@ import threading
 import time
 
 import cmd_logger
+import op_logger
 import lab_config
 import lab_nodes
 import mclag_vs_lab as ml
@@ -280,6 +281,8 @@ def _git_out(cwd: Path, *args: str, timeout: float = 10.0) -> tuple[int, str]:
     try:
         p = subprocess.run(
             ["git", "-C", str(cwd), "-c", "safe.directory=*", "-c", "core.filemode=false", *args],
+            # 部分克隆的 log/diff 也可能触发按需取回对象，状态和差异仅查看本地数据。
+            env=dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL=""),
             capture_output=True, text=True, timeout=timeout, errors="replace",
         )
         return p.returncode, (p.stdout if p.returncode == 0 else (p.stderr or p.stdout))
@@ -396,7 +399,7 @@ def get_source_diff(app_id: str = "iccpd", context: int = 3) -> dict:
     spec = require_supported_app(app_id)
     src = inspect_source(app_id)
     if not src["exists"]:
-        return {"ok": True, "empty": True, "diff": "", "dirty_files": [], "note": "源码基线尚未准备（首次编译时自动初始化）"}
+        return {"ok": True, "empty": True, "diff": "", "dirty_files": [], "note": "源码基线尚未准备，请先到顶部组件管理检查并准备源码"}
     src_dir = Path(src["path"])
     sub = spec.get("src_subpath", "")
     pathspecs = _diff_pathspecs(spec)
@@ -1177,6 +1180,7 @@ class AppBuildManager:
         with self.lock:
             if self.job:
                 self.job["phase"] = phase
+                op_logger.event("progress", job_id=self.job.get("id"), code="BUILD")
 
     def start_async(self, kind: str, body: dict) -> dict:
         app_id = str(body.get("app") or "iccpd")
@@ -1275,7 +1279,7 @@ class AppBuildManager:
                         log_lines=None,
                     )
 
-        threading.Thread(target=_runner, name=f"app-{kind}", daemon=True).start()
+        threading.Thread(target=op_logger.worker(_runner, self.job), name=f"app-{kind}", daemon=True).start()
         return self.status(app_id, include_targets=False, include_images=False)
 
     # ==================== 编译组件与构建镜像 ====================
@@ -1315,7 +1319,7 @@ class AppBuildManager:
             emit(f"[REPLAY] 如需在本地终端复现或带 V=1 查错，可执行：{guide['ps_verbose']}")
 
             t0 = time.monotonic()
-            env = dict(os.environ, _WB_CMD_LOGGED="1")
+            env = self._build_env()
             proc = subprocess.Popen(
                 args, cwd=str(REPO_ROOT), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 text=True, bufsize=1, errors="replace", env=env,
@@ -1345,6 +1349,8 @@ class AppBuildManager:
                     "ts": _now_str(), "action": f"build:{mode}", "ok": False,
                     "duration_s": duration, "detail": f"退出码 {rc}" + (f" · {errs[0][:80]}" if errs else ""),
                 })
+                if self.web is not None and any("顶部组件管理" in err for err in errs):
+                    raise RuntimeError(f"{app_id} 编译条件未就绪，请先到顶部组件管理检查依赖")
                 raise RuntimeError(f"{app_id} 编译失败（退出码 {rc}），可复制上方复现命令或进入 --shell 检查错误")
 
             if mode == "clean":
@@ -1388,8 +1394,17 @@ class AppBuildManager:
             })
             return {"ok": True, "mode": mode, "duration_s": duration, "record": record, "summary": summary}
 
+    def _build_env(self):
+        env = dict(os.environ, _WB_CMD_LOGGED="1")
+        if self.web is not None:
+            env["_WB_GUIDED"] = "1"
+        return env
+
     def build_image_sync(self, mode: str = "derive", tag: str = "", base_image: str = "",
                          apps_spec: str = "auto", log_cb=None, blocking_lock: bool = False) -> dict:
+        if self.web is not None and mode in ("sdk", "init-env"):
+            raise RuntimeError("请到顶部组件管理确认 SDK 准备操作；上游构建环境须由管理员手动配置")
+
         def emit(msg: str):
             if log_cb:
                 log_cb(msg)
@@ -1415,7 +1430,7 @@ class AppBuildManager:
             t0 = time.monotonic()
             proc = subprocess.Popen(
                 args, cwd=str(REPO_ROOT), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                text=True, bufsize=1, errors="replace", env=dict(os.environ, _WB_CMD_LOGGED="1"),
+                text=True, bufsize=1, errors="replace", env=self._build_env(),
             )
             collected = []
             assert proc.stdout is not None

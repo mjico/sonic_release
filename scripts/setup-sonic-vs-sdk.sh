@@ -17,6 +17,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+readonly guided="${_WB_GUIDED:-}"
 # shellcheck source=load-lab-env.sh
 source "$SCRIPT_DIR/load-lab-env.sh"
 
@@ -54,20 +55,79 @@ EOF
   exit 0
 fi
 
-ensure_sonic_libteam_repo() {
+fail() {
+  echo "FAIL: $*，请到顶部组件管理检查。" >&2
+  exit 2
+}
+
+if [[ -n "$guided" && "$guided" != prepare ]]; then
+  fail "网页编译不能准备 SDK"
+fi
+
+require_file() {
+  [[ -f "$1" && -s "$1" && "$(realpath -e "$1")" == "$1" ]] || fail "缺少文件或路径含链接: $1"
+}
+
+# rename(2) 不会把目录嵌入并发创建的目标，也不会替换链接或非空目录。
+publish_tree() {
+  python3 -c 'import os, sys; os.rename(sys.argv[1], sys.argv[2])' "$1" "$2"
+}
+
+require_empty_target() {
+  local dst="$1"
+  [[ ! -L "$REPO_ROOT/ref-src" && ! -L "$dst" ]] || fail "拒绝写入链接: $dst"
+  if [[ -e "$dst" ]]; then
+    [[ -d "$dst" && -r "$dst" && -z "$(find "$dst" -mindepth 1 -print -quit)" ]] || fail "保留已有目录或文件: $dst"
+  fi
+}
+
+download_libteam() {
+  local pool="debian/pool/main/libt/libteam" file sha
+  local curl_args=(-q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 20 --max-time 180)
+  # 固定从 Debian 官方站读取 1.31-1 的校验清单，不信任镜像自报的散列。
+  curl "${curl_args[@]}" -o libteam.dsc "https://deb.debian.org/$pool/libteam_1.31-1.dsc"
+  grep -Fxq 'Source: libteam' libteam.dsc && grep -Fxq 'Version: 1.31-1' libteam.dsc ||
+    fail "Debian libteam 来源或版本不符"
+  for file in libteam_1.31.orig.tar.xz libteam_1.31-1.debian.tar.xz; do
+    sha="$(awk -v name="$file" '/^[^ ]/ {section=($0=="Checksums-Sha256:")} section && $3==name {print $1}' libteam.dsc)"
+    [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || fail "缺少 $file 的 Debian SHA256"
+    curl "${curl_args[@]}" -o "$file" "$DEBIAN_MIRROR/$pool/$file"
+    printf '%s  %s\n' "$sha" "$file" | sha256sum -c - || fail "$file 的 Debian SHA256 不匹配"
+  done
+  tar -xJf libteam_1.31.orig.tar.xz
+  tar -C libteam-1.31 -xJf libteam_1.31-1.debian.tar.xz
+}
+
+ensure_sonic_libteam_repo() (
   local dst="$REPO_ROOT/ref-src/sonic-libteam"
-  if [[ -f "$dst/configure.ac" ]] && git -c safe.directory='*' -C "$dst" rev-parse --verify HEAD >/dev/null 2>&1; then
-    echo "[SDK] 容器版 libteam 源码基线已就绪: $dst ($(git -c safe.directory='*' -C "$dst" rev-parse --short HEAD))"
+  [[ ! -L "$REPO_ROOT/ref-src" && ! -L "$dst" ]] || fail "拒绝使用链接: $dst"
+  if [[ -d "$dst/.git" && ! -L "$dst/.git" ]]; then
+    require_file "$dst/.git/HEAD"
+    require_file "$dst/configure.ac"
+    require_file "$dst/teamd/teamd_runner_lacp.c"
+    require_file "$dst/debian/changelog"
+    echo "[SDK] 容器版 libteam 源码基线已就绪: $dst"
     return 0
   fi
+  require_empty_target "$dst"
+  [[ "$DEBIAN_MIRROR" == https://* ]] || fail "Debian 镜像须使用 HTTPS"
+  local patch_dir="$REPO_ROOT/ref-src/sonic-buildimage/src/libteam/patch"
+  local sp patches=()
+  require_file "$patch_dir/series"
+  while IFS= read -r sp || [[ -n "$sp" ]]; do
+    sp="${sp%$'\r'}"
+    [[ -z "$sp" || "$sp" == \#* ]] && continue
+    [[ "$sp" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*\.patch$ ]] || fail "SONiC 补丁名称无效"
+    require_file "$patch_dir/$sp"
+    patches+=("$patch_dir/$sp")
+  done < "$patch_dir/series"
+  ((${#patches[@]})) || fail "SONiC 补丁清单为空"
 
   echo "==== [SDK 1/3] 初始化容器版 SONiC libteam 1.31 + 官方补丁基线 ($dst) ===="
   local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-
-  curl -fsSL "$DEBIAN_MIRROR/debian/pool/main/libt/libteam/libteam_1.31.orig.tar.xz" | tar -C "$tmp" -xJf -
-  curl -fsSL "$DEBIAN_MIRROR/debian/pool/main/libt/libteam/libteam_1.31-1.debian.tar.xz" | tar -C "$tmp/libteam-1.31" -xJf -
+  tmp="$(mktemp -d "$REPO_ROOT/ref-src/.libteam.XXXXXXXX")"
+  trap 'rm -rf "$tmp"' EXIT
+  (cd "$tmp" && download_libteam)
 
   if [[ -f "$tmp/libteam-1.31/debian/patches/series" ]]; then
     while IFS= read -r dp; do
@@ -77,68 +137,81 @@ ensure_sonic_libteam_repo() {
     done < "$tmp/libteam-1.31/debian/patches/series"
   fi
 
-  local patch_dir="$REPO_ROOT/ref-src/sonic-buildimage/src/libteam/patch"
-  if [[ -f "$patch_dir/series" ]]; then
-    while IFS= read -r sp; do
-      sp="${sp%$'\r'}"
-      [[ -z "$sp" || "$sp" == \#* ]] && continue
-      tr -d '\r' < "$patch_dir/$sp" | patch -d "$tmp/libteam-1.31" -p1 --forward -s
-    done < "$patch_dir/series"
-  fi
-
-  rm -rf "$dst"
-  mkdir -p "$(dirname "$dst")"
-  mv "$tmp/libteam-1.31" "$dst"
-  git -c safe.directory='*' init -q "$dst"
-  git -c safe.directory='*' -C "$dst" config user.name "SONiC Workbench"
-  git -c safe.directory='*' -C "$dst" config user.email "workbench@local"
-  git -c safe.directory='*' -C "$dst" config core.autocrlf false
-  git -c safe.directory='*' -C "$dst" add -A
-  git -c safe.directory='*' -C "$dst" commit -q -m "SONiC libteam 1.31-1 + SONiC patches baseline"
+  local tree="$tmp/libteam-1.31"
+  for sp in "${patches[@]}"; do
+    tr -d '\r' < "$sp" | patch -d "$tree" -p1 --forward -s
+  done
+  require_file "$tree/configure.ac"
+  require_file "$tree/teamd/teamd_runner_lacp.c"
+  require_file "$tree/debian/changelog"
+  grep -q '^libteam (1\.31-1) ' "$tree/debian/changelog" || fail "Debian libteam 版本不符"
+  local git_cmd=(env -i "PATH=$PATH" HOME=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+    git -C "$tree" -c core.hooksPath=/dev/null -c core.autocrlf=false)
+  "${git_cmd[@]}" init -q --template=
+  "${git_cmd[@]}" add -A
+  "${git_cmd[@]}" -c user.name="SONiC Workbench" -c user.email=workbench@local \
+    commit -q -m "SONiC libteam 1.31-1 + SONiC patches baseline"
+  publish_tree "$tree" "$dst"
   echo "[SDK] 已生成容器版 libteam 基线仓库: $dst"
-}
+)
 
-ensure_sai_headers_repo() {
+ensure_sai_headers_repo() (
   local sai_dir="$REPO_ROOT/ref-src/SAI"
   if [[ -f "$sai_dir/inc/sai.h" ]]; then
     echo "[SDK] SAI v1.19 头文件仓库已就绪: $sai_dir"
     return 0
   fi
   echo "==== [SDK 2/3] 拉取 SAI 头文件仓库 ($SAI_COMMIT) -> $sai_dir ===="
-  rm -rf "$sai_dir"
-  mkdir -p "$sai_dir"
-  git -c safe.directory='*' init -q "$sai_dir"
-  git -c safe.directory='*' -C "$sai_dir" remote add origin https://github.com/opencomputeproject/SAI.git
-  git -c safe.directory='*' -C "$sai_dir" fetch --depth 1 origin "$SAI_COMMIT"
-  git -c safe.directory='*' -C "$sai_dir" checkout -q FETCH_HEAD
-}
+  require_empty_target "$sai_dir"
+  local tmp
+  tmp="$(mktemp -d "$REPO_ROOT/ref-src/.sai.XXXXXXXX")"
+  trap 'rm -rf "$tmp"' EXIT
+  git init -q "$tmp"
+  git -C "$tmp" remote add origin https://github.com/opencomputeproject/SAI.git
+  git -C "$tmp" fetch --depth 1 origin "$SAI_COMMIT"
+  git -C "$tmp" checkout -q FETCH_HEAD
+  publish_tree "$tmp" "$sai_dir"
+)
 
-bash "$SCRIPT_DIR/fetch-sources.sh" sdk
-ensure_sonic_libteam_repo
-ensure_sai_headers_repo
-
+sdk_ready=0
 if [[ "$REBUILD" -eq 0 ]] && docker image inspect "$SDK_IMAGE" >/dev/null 2>&1; then
+  sdk_ready=1
+fi
+# 已有镜像时组件管理器只请求补齐容器版 libteam，不依赖 SDK 构建用的头文件。
+if [[ "$guided" == prepare && "$sdk_ready" == 0 ]]; then
+  [[ "$DEBIAN_MIRROR" =~ ^https://[a-zA-Z0-9._:/-]+$ ]] || fail "Debian 镜像须使用 HTTPS"
+  for marker in ref-src/SAI/{inc/sai.h,meta/Makefile} \
+    ref-src/sonic-swss-common-vs/{gen_cfg_schema.py,common/table.h} \
+    src/sonic-sairedis/{lib/sairedis.h,meta/Meta.h}; do
+    require_file "$REPO_ROOT/$marker"
+  done
+fi
+if [[ -z "$guided" ]]; then
+  bash "$SCRIPT_DIR/fetch-sources.sh" sdk
+fi
+ensure_sonic_libteam_repo
+if [[ -z "$guided" ]]; then
+  ensure_sai_headers_repo
+fi
+
+if [[ "$sdk_ready" == 1 ]]; then
   echo "[SDK] 同源编译镜像 $SDK_IMAGE 已就绪（加 --rebuild 可强制重建）"
   exit 0
 fi
 
 if ! docker image inspect "$BASE_IMAGE" >/dev/null 2>&1; then
-  echo "FAIL: 未找到基底镜像 $BASE_IMAGE，请先加载 docker-sonic-vs 镜像。" >&2
-  exit 2
+  fail "未找到基底镜像 $BASE_IMAGE"
 fi
 
 echo "==== [SDK 3/3] 基于 $BASE_IMAGE 构建同源编译环境 $SDK_IMAGE ===="
-CTR_NAME="sonic-vs-sdk-build-$$"
-docker rm -f "$CTR_NAME" >/dev/null 2>&1 || true
-trap 'docker rm -f "$CTR_NAME" >/dev/null 2>&1 || true' EXIT
-
-mkdir -p /var/cache/sonic-sdk-apt
-docker run -d --name "$CTR_NAME" --network host \
+CTR_ID="$(docker run -d --pull=never --network host \
   -v "$REPO_ROOT:/workspace:ro" \
   -v /var/cache/sonic-sdk-apt:/var/cache/apt/archives \
-  --entrypoint /bin/sleep "$BASE_IMAGE" 3600 >/dev/null
+  --entrypoint /bin/sleep "$BASE_IMAGE" 3600)"
+[[ "$CTR_ID" =~ ^[0-9a-f]{64}$ ]] || fail "无法确认本次构建的容器 ID"
+trap 'docker rm -f "$CTR_ID" >/dev/null 2>&1 || true' EXIT
 
-docker exec -i "$CTR_NAME" bash -s "$DEBIAN_MIRROR" <<'EOS'
+docker exec -i "$CTR_ID" bash -s "$DEBIAN_MIRROR" <<'EOS'
 set -euo pipefail
 MIRROR="$1"
 export DEBIAN_FRONTEND=noninteractive
@@ -227,8 +300,6 @@ docker commit \
   --change 'ENTRYPOINT ["/bin/bash"]' \
   --change 'CMD ["-l"]' \
   --change 'LABEL sonic.workbench.role="sdk-builder"' \
-  "$CTR_NAME" "$SDK_IMAGE" >/dev/null
+  "$CTR_ID" "$SDK_IMAGE" >/dev/null
 
-docker rm -f "$CTR_NAME" >/dev/null 2>&1 || true
-trap - EXIT
 echo "==== SDK_READY: $SDK_IMAGE ===="

@@ -77,6 +77,7 @@
   <p class="warn">仅限隔离实验环境，勿对外开放管理端口。<a href="/README.md">容器与编译操作说明</a></p>
   <div class="toc">
     <a href="#sec-install">1. 一键安装与启动</a>
+    <a href="#sec-components">1.1 第三方组件管理</a>
     <a href="#sec-presets">2. 实验模板与验收</a>
     <a href="#sec-builder">3. 自定义搭建（4 组 14 页签）</a>
     <a href="#sec-traffic-pcap">4. 发流压测与在线抓包拆解</a>
@@ -91,18 +92,17 @@
 
   <section id="sec-install">
     <h2>1. 环境安装与启停（Linux / Windows WSL2 通用）</h2>
-    <h3>步骤 1：一键安装依赖并体检</h3>
+    <h3>步骤 1：安装基础工具，启动前台实例</h3>
     <pre><code># 进入包含 install.sh 的仓库或解压目录（需 root 或 sudo 权限）：
-sudo bash install.sh
-
-# 如需仅做只读环境检查：
-sudo bash install.sh --check</code></pre>
+sudo bash install.sh --install-base
+sudo python3 -B scripts/wsl-syslog-web.py --host 127.0.0.1</code></pre>
+    <p>保持终端打开，访问 <a href="http://127.0.0.1:8765/">本机工作台</a>。传统安装 <code>sudo bash install.sh</code> 还会安装系统依赖和启动服务。命令行 <code>--check</code> 可能加载模块或临时创建探测接口。</p>
 
     <div class="warn">
       <strong>内核能力以体检为准。</strong>若缺少 <code>CONFIG_NET_TEAM</code>，WSL2 用户可在专用环境执行 <code>sudo bash scripts/build-wsl-kernel.sh</code>，按提示配置 <code>%USERPROFILE%\.wslconfig</code>。先保存所有 WSL 工作，再在 PowerShell 执行 <code>wsl --shutdown</code>，该操作会停止所有发行版。原生 Linux 请检查发行版模块。
     </div>
 
-    <h3>步骤 2：启动与停止实验台</h3>
+    <h3>可选：改为后台运行（先停止前台实例）</h3>
     <pre><code># 后台守护启动（默认监听 http://127.0.0.1:8765）
 sudo bash start-workbench.sh
 sudo bash start-workbench.sh --status
@@ -114,12 +114,23 @@ sudo bash stop-workbench.sh</code></pre>
     <p>若默认端口 <code>8765</code> 被占用，复制 <code>cp lab.env.example lab.env</code> 修改其中的 <code>LAB_WEB_PORT</code> 后重新执行 <code>sudo bash start-workbench.sh</code> 即可。</p>
   </section>
 
+  <section id="sec-components">
+    <h2>1.1 第三方组件管理</h2>
+    <p>从本机同源访问，选择实验模板后点顶部「第三方组件管理」。首次打开和复检只查本机，全部组件含可选开发工具。更新后看不到入口？页面在服务启动时加载，请先结束在途任务、保存实验配置，重启对应实例，再按 Ctrl + F5。</p>
+    <ol>
+      <li>按场景检查依赖。普通 Linux 实验不要求 VS；已保存模板按容器清单核对镜像。系统包、服务与内核变更只给出指引，请先核对影响，手工处理后复检。</li>
+      <li>选择实验 B，确认下载 VS。可配置可信的 <code>SONIC_VS_SHA256</code>。未配置时文件留在 <code>.gz.pending</code>，必须从独立可信渠道核对完整摘要，确认后才导入。离线将 <code>docker-sonic-vs.gz</code> 放入受保护的缓存目录（默认 <code>/var/tmp/sonic</code>）再复检。自定义镜像手动准备。</li>
+      <li>第 12 页签点「编译依赖」，按固定提交获取源码；已有非空目录不会自动覆盖。检查本地改动与补丁后，再确认构建 SDK 或静态 iccpd。宿主机 teamd 编译会停止进程，须在维护窗口手工执行。</li>
+      <li>「按顺序准备」只执行确认清单。关闭面板不会取消任务，可取消时会显示按钮。已完成步骤不会整体回滚。复检后返回原入口重新操作；不会自动清空或重建拓扑。失败时点「查看日志」进入第 11 页签。</li>
+    </ol>
+  </section>
+
   <section id="sec-presets">
     <h2>2. 内置实验拓扑一键体验</h2>
     <p>顶部「实验模板」选中实验后点「搭建 / 恢复」。下拉选择本身不会创建节点。按提示选择合并或清空重建；重名、缺镜像或接线冲突时先看顶部错误详情和第 11 页签命令日志。普通 Linux 拓扑不要求 Docker；VS 需 Docker 和可信的 <code>docker-sonic-vs:latest</code> 镜像。</p>
     <ul>
       <li><strong>实验 B：</strong>等待双端 LACP 各选中两口。在第 10 页签从 sw-srv3（10.20.0.3）Ping sw-srv2（10.20.0.2）。前者 eth0、eth1 通过 bond0 接入 Ethernet0、Ethernet4；后者经 Ethernet8 接 VLAN 20。第 14 页签可验证三库、双向 Ping、分担和倒换。</li>
-      <li><strong>实验 C：</strong>先用 <code>sudo bash scripts/build-app.sh iccpd</code> 准备组件。搭建后在第 6 页签核对 ICCP 同步、双归 bond 和 Spine 邻居，启动探测，再逐项注入并恢复成员口、Peer-Link、Keepalive、双断、上联、iccpd 重启、Leaf 断电。恢复后确认 24 条子流及会话，不把故障期间的中断当成无损。</li>
+      <li><strong>实验 C：</strong>先复检实验 C 组件，缺少 iccpd 时按提示准备。搭建后在第 6 页签核对 ICCP 同步、双归 bond 和 Spine 邻居，启动探测，再逐项注入并恢复成员口、Peer-Link、Keepalive、双断、上联、iccpd 重启、Leaf 断电。恢复后确认 24 条子流及会话，不把故障期间的中断当成无损。</li>
       <li><strong>LLDP B：</strong>与实验 B 不同，使用双 VS 四链路。第 5 页签核对端口对应、邻居、收发计数与 TLV，修改服务后等待通告刷新。</li>
     </ul>
     <div class="grid-3">
@@ -254,6 +265,7 @@ sw-srv2/eth0 Ethernet8</code></pre>
   <section id="sec-ops">
     <h2>10. 日志、编译与回退</h2>
     <ul>
+      <li>第 11 页签展开「工作台操作日志」。按时间、模块、结果或操作编号查询请求、任务进度和最终状态，点击编号关联命令。已受理不等于执行成功。默认路径 <code>logs/workbench-ops.jsonl</code>，用 <code>OP_LOG_PATH</code> 和 <code>OP_LOG_MAX_MB</code> 调整，默认每份 20 MiB，保留上一份。两份各查末尾 4 MiB / 1 万行，最多导出 500 条脱敏记录，不包含原始命令、输出或请求正文。</li>
       <li>系统日志按来源、关键词、条数筛选，可隐藏噪声和包含轮转日志。第 11 页签记录工作台执行的命令，支持只看报错、记录轮询、下载和清空。<code>CMD_LOG_MAX_MB</code> 控制轮转，<code>CMD_LOG_ENTRY_KB</code> 控制单条截断。不要输入密钥，分享前检查日志内容。</li>
       <li>控制台「自动」在 SONiC 内执行 show、config、vtysh；检查 Linux 接口选网络命名空间。确认目标和执行位置再运行命令。物理设备只能经第 1 页签查询。</li>
       <li>第 12 页签：按 <a href="/README.md">README</a> 准备源码和 SDK。选组件、查看差异、检查编译命令，再构建并核对产物。部署前保存模板并确认目标节点，部署后复查版本、邻居和流量；不符合预期时从备份回退并重测。可派生带标签镜像，删除前检查容器及模板引用。宿主 teamd 与容器版分开管理，切回系统版本后检查实际进程路径。</li>

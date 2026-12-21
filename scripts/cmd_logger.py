@@ -6,6 +6,7 @@
 """
 
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
 import json
 import os
@@ -26,12 +27,13 @@ except ImportError:  # Windows 离线工具
     fcntl = None
 
 _LOCK = threading.Lock()
+operation_id = ContextVar("operation_id", default="")
 QUERY_BYTES = 2 * 1024 * 1024
 HISTORY_BYTES = 2 * 1024 * 1024
 ENTRY_SEP = "=" * 80
 HEADER_RE = re.compile(
     r"^\[(?P<ts>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3})\] "
-    r"\[(?P<cat>[^\]]+)\] rc=(?P<rc>-?\d+|BG) \((?P<ms>[0-9.]+)ms\)$"
+    r"\[(?P<cat>[^\]]+)\] rc=(?P<rc>-?\d+|BG) \((?P<ms>[0-9.]+)ms\)(?: op=(?P<op>[0-9a-f]{16}))?$"
 )
 
 _LOG_POLLING: bool = lab_config.get_bool("CMD_LOG_POLLING", False)
@@ -89,7 +91,7 @@ def _append(path, data: bytes, capacity: int):
     with _locked(path):
         if os.path.isfile(path) and os.path.getsize(path) + len(data) > capacity:
             os.replace(path, f"{path}.1")
-        with open(path, "ab") as f:
+        with open(path, "ab", opener=lambda p, flags: os.open(p, flags, 0o600)) as f:
             f.write(data)
 
 
@@ -170,7 +172,8 @@ def log_command(
 
     lines = [
         ENTRY_SEP,
-        f"[{now_str}] [{category}] rc={returncode} ({duration_ms:.1f}ms)",
+        f"[{now_str}] [{category}] rc={returncode} ({duration_ms:.1f}ms)"
+        + (f" op={operation_id.get()}" if operation_id.get() else ""),
         f"$ {cmd_str}",
     ]
     if out_clean or err_clean:
@@ -285,6 +288,7 @@ def _parse_entries_from_text(raw_text: str) -> list[dict]:
             "id": seq,
             "ts": ts,
             "category": cat,
+            "op_id": m.group("op") or "",
             "rc": rc,
             "duration_ms": ms,
             "cmd": "\n".join(cmd_lines).strip(),
@@ -314,7 +318,7 @@ def query_entries(limit: int = 200, keyword: str = "", only_err: bool = False) -
         if only_err and (it["rc"] == 0 or it["rc"] == "BG"):
             continue
         if kw:
-            hay = f"{it['ts']} {it['category']} {it['cmd']} {it['output']}".lower()
+            hay = f"{it['ts']} {it['category']} {it['cmd']} {it['output']} {it['op_id']}".lower()
             if kw not in hay:
                 continue
         filtered.append(it)

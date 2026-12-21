@@ -19,6 +19,7 @@ import device_adapter
 import endpoint_lab
 import lab_config
 import cmd_logger
+import op_logger
 import lldp_lab
 import net_topo_builder as topo
 import mclag_vs_lab as ml
@@ -367,6 +368,7 @@ class Center:
         self.snapshot = []
         self.token = ""
         self.inflight = 0
+        self.components = None
         if self.pending.exists():
             self.job = dict(running=False, phase="上次回归中断，请核对环境后重试恢复",
                             recovery="待恢复", results=[], backup=self.pending.read_text(encoding="utf-8").strip('"'))
@@ -386,7 +388,8 @@ class Center:
         require(body.get("confirmed") is True, "请明确确认隔离模拟")
         require(not result["issues"], "；".join(result["issues"]))
         with self.lock:
-            require(not self.job.get("running") and not self.inflight and not self.pending.exists()
+            require(not (self.components and self.components.status().get("running"))
+                    and not self.job.get("running") and not self.inflight and not self.pending.exists()
                     and not self.web.ISSU_JOBS.running() and not self.web.MCLAG_JOBS.running()
                     and not self.web.APP_BUILDS.running(), "工作台忙或存在待恢复任务")
             self.inflight += 1
@@ -462,7 +465,8 @@ class Center:
             self.token = secrets.token_hex(24)
             self.job = dict(id=secrets.token_hex(8), running=True, phase="准备", mode=mode, results=rows,
                             started=time.time(), versions={}, recovery="无需恢复", error="", stopping=False, backup="")
-            threading.Thread(target=self._work, args=(custom, body.get("ui_state") or {}, retry, rehearsals),
+            threading.Thread(target=op_logger.worker(self._work, self.job),
+                             args=(custom, body.get("ui_state") or {}, retry, rehearsals),
                              name="lab-tests", daemon=True).start()
             return self.status()
 
@@ -547,6 +551,8 @@ class Center:
                             detail = "模拟 SSH（非真机）：" + detail
                         row.update(status=status, detail=detail,
                                    seconds=round(time.monotonic()-start, 1))
+                    op_logger.event("progress", job_id=self.job["id"], step=1 + self.job["results"].index(row),
+                                    code="FAILED" if status == "fail" else "")
                     if key in issu_checks.ACTIVE and status != "pass":
                         self.update(error="ISSU 演练未完成，已停止后续测试，请核对实验状态")
                         break

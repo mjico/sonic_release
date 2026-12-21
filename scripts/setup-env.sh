@@ -3,8 +3,9 @@
 # 跨平台一键环境体检与依赖初始化脚本（支持 Native Linux 与 Windows WSL2）
 #
 # 用法：
-#   sudo bash scripts/setup-env.sh           # 仅执行只读体检（默认 --check）
-#   sudo bash scripts/setup-env.sh --install # 自动拉取子模块 + 安装缺失系统依赖包 + 启动 rsyslog + 复检
+#   sudo bash scripts/setup-env.sh           # 默认 --check，可能加载模块或临时探测接口
+#   sudo bash scripts/setup-env.sh --install-base # 仅启动工作台所需环境，不取源码或镜像
+#   sudo bash scripts/setup-env.sh --install # 安装系统依赖包 + 启动 rsyslog + 复检
 # ==============================================================================
 
 set -uo pipefail
@@ -109,10 +110,23 @@ do_install() {
   echo ""
 }
 
-if [[ "$ACTION" == "--install" ]]; then
+if [[ "$ACTION" == "--install-base" ]]; then
+  [[ "$(id -u)" == 0 ]] || { echo "请使用 sudo 运行基础安装"; exit 1; }
+  if command -v apt-get >/dev/null 2>&1; then
+    apt-get update && apt-get install -y python3 iproute2 iputils-ping curl git ca-certificates kmod || exit 1
+  elif command -v dnf >/dev/null 2>&1; then
+    dnf install -y python3 iproute iputils curl git ca-certificates kmod || exit 1
+  else
+    echo "请手动安装 Python 3.10+、iproute2、ping、curl、git、CA 证书和 kmod"
+    exit 1
+  fi
+  python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else "需要 Python 3.10+")' || exit 1
+  echo "基础工具就绪。请运行 sudo python3 -B scripts/wsl-syslog-web.py --host 127.0.0.1，进入顶部「第三方组件管理」。"
+  exit 0
+elif [[ "$ACTION" == "--install" ]]; then
   do_install
 elif [[ "$ACTION" != "--check" ]]; then
-  echo "用法: sudo bash $0 [--check | --install]"
+  echo "用法: sudo bash $0 [--check | --install-base | --install]"
   exit 1
 fi
 

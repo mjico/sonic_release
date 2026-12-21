@@ -32,6 +32,7 @@
     <span class="ab-badge ab-ok">模式一：4 核心组件独立编译与热更</span>
     <span class="ab-badge ab-info">模式二：SONiC VS 自研镜像打包与预检</span>
     <button id="ab-refresh" class="ab-push">刷新状态</button>
+    <button id="ab-components" type="button">编译依赖</button>
     <span id="ab-notice" role="status" class="ab-muted"></span>
   </div>
 
@@ -218,7 +219,7 @@
         : `<span class="ab-badge ab-ok">工作区干净 (0 修改)</span>`;
       const dirtyList = (src.dirty_files || []).slice(0, 6).map(f => `<code>${e(f.status)} ${e(f.path)}</code>`).join(" ");
       el("src-card").innerHTML = `
-        <div><strong>源码状态</strong> · ${src.exists ? dirtyBadge : '<span class="ab-badge ab-warn">首次编译自动准备基线</span>'}</div>
+        <div><strong>源码状态</strong> · ${src.exists ? dirtyBadge : '<span class="ab-badge ab-warn">请点「编译依赖」确认获取源码</span>'}</div>
         <div>目录：<code>${e(src.display_path || "—")}</code></div>
         <div>基线版本：<code>${e(src.commit || "未检出")}</code> ${src.commit_date ? `(${e(src.commit_date)})` : ""}</div>
         <div>构建缓存：<code>${e(src.build_dir || "")}</code> · ${src.cache_ready ? '<span style="color:#166534">Makefile 已就绪（支持秒级 --fast）</span>' : '<span class="ab-muted">尚未初始化（首次自动全量配置）</span>'}</div>
@@ -350,7 +351,7 @@
       el("sdk-badge").className = "ab-badge " + (img.sdk_ready ? "ab-ok" : "ab-warn");
       el("sdk-badge").textContent = img.sdk_ready
         ? `同源 SDK 就绪 (${img.sdk_image}) · Linux 可用 ${img.upstream?.root_avail_gb ?? "?"} GB`
-        : `同源 SDK 待初始化（首次编译自动构建）`;
+        : `同源 SDK 待初始化（在顶部组件管理确认构建）`;
 
       if (!el("img-tag").value) {
         const d = new Date();
@@ -500,12 +501,20 @@
       }
     }
 
+    function buildScene() {
+      const app = el("app").value || "iccpd";
+      return ["iccpd", "teamd"].includes(app) ? app : "swss";
+    }
+    el("components").onclick = () => window.componentPanel?.open(buildScene());
     async function runAction(path, payload) {
       if (busy) return;
       busy = true;
       updateButtons();
       try {
-        const res = await postJson(path, {app: el("app").value || "iccpd", ...payload});
+        const app = el("app").value || "iccpd";
+        if (path === "/api/app-build/build" && payload.mode !== "clean" && window.componentPanel &&
+            !await window.componentPanel.require(buildScene())) return;
+        const res = await postJson(path, {app, ...payload});
         if (!res.ok) throw new Error(res.error || "操作失败");
         if (res.job) {
           state.job = res.job;

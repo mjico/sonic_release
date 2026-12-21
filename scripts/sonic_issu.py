@@ -14,6 +14,7 @@ from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 
 import cmd_logger
+import op_logger
 import issu_cold
 import issu_node
 import issu_rolling
@@ -436,7 +437,7 @@ class Manager:
                                 options=p, versions=versions, phase="复核预检", logs=[], results=[])
                 try:
                     build._atomic_json(self.state, self.job)
-                    threading.Thread(target=self._work, args=(p, versions), daemon=True).start()
+                    threading.Thread(target=op_logger.worker(self._work, self.job), args=(p, versions), daemon=True).start()
                 except Exception:
                     self.job.update(running=False, phase="启动失败")
                     raise
@@ -447,6 +448,8 @@ class Manager:
     def _update(self, **changes):
         with self.lock:
             self.job.update(changes)
+            if "logs" in changes:
+                op_logger.event("progress", job_id=self.job.get("id"), step=len(changes["logs"]))
             try:
                 build._atomic_json(self.state, self.job)
             except OSError as exc:

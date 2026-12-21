@@ -15,6 +15,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+readonly guided="${_WB_GUIDED:-}"
 # shellcheck source=load-lab-env.sh
 source "$SCRIPT_DIR/load-lab-env.sh"
 
@@ -74,13 +75,24 @@ if [[ "$MODE" == "clean" ]]; then
   exit 0
 fi
 
-bash "$SCRIPT_DIR/setup-sonic-vs-sdk.sh"
+if [[ -n "$guided" ]]; then
+  if [[ ! -f "$SRC_ORIGIN/configure.ac" || ! -f "$SRC_ORIGIN/teamd/teamd_runner_lacp.c" ]]; then
+    echo "FAIL: 缺少容器版 libteam 源码，请先到顶部组件管理准备。" >&2
+    exit 2
+  fi
+  if ! docker image inspect "$SDK_IMAGE" >/dev/null 2>&1; then
+    echo "FAIL: SDK 镜像 $SDK_IMAGE 未就绪，请先到顶部组件管理准备。" >&2
+    exit 2
+  fi
+else
+  bash "$SCRIPT_DIR/setup-sonic-vs-sdk.sh"
+fi
 
 if [[ "$OPEN_SHELL" -eq 1 ]]; then
   mkdir -p "$BUILD_DIR" "$STAGE_DIR"
   echo ">>> 进入 SONiC teamd 编译容器 ($SDK_IMAGE)，当前目录: $BUILD_DIR"
   echo ">>> 可直接执行: make -j\$(nproc) V=1"
-  exec docker run --rm -it --network host \
+  exec docker run --pull=never --rm -it --network host \
     -v /root/src:/root/src -v /opt:/opt -v "$REPO_ROOT":"$REPO_ROOT" \
     -w "$BUILD_DIR" "$SDK_IMAGE"
 fi
@@ -152,7 +164,7 @@ if [[ "$NEED_FULL" -eq 1 ]]; then
 fi
 
 echo "[CMD] docker run --rm -v /root/src:/root/src -v /opt:/opt -w $BUILD_DIR $SDK_IMAGE -c 'make -j$(nproc) $V_ARG && make DESTDIR=$STAGE_DIR install'"
-docker run --rm --network host \
+docker run --pull=never --rm --network host \
   -v /root/src:/root/src -v /opt:/opt -v "$REPO_ROOT":"$REPO_ROOT" \
   -w "$BUILD_DIR" "$SDK_IMAGE" -c "
     set -euo pipefail

@@ -1,0 +1,369 @@
+<button type="button" id="cp-open" aria-haspopup="dialog" aria-controls="cp-panel">
+  第三方组件管理 <span id="cp-badge" role="status">检查中</span>
+</button>
+<style>
+  #cp-open { display:inline-flex; align-items:center; gap:8px; color:white; background:#ffffff14; border-color:#ffffff40 }
+  #cp-open:hover { background:#ffffff26; border-color:#93c5fd }
+  #cp-badge { color:#fde68a; font-size:11px; font-weight:600 }
+  #cp-badge[data-ready=true] { color:#7ee0c6 }
+  .cp-dialog { width:min(860px,94vw); max-width:94vw; max-height:90dvh; padding:0; border:0; border-radius:12px;
+    color:var(--navy); background:var(--card); font:13px/1.6 "Microsoft YaHei","Segoe UI",sans-serif;
+    box-shadow:0 20px 60px #081d3970; overflow-wrap:anywhere }
+  .cp-dialog[open] { display:flex; flex-direction:column }
+  .cp-dialog::backdrop { background:#071c366b }
+  .cp-dialog [hidden] { display:none!important }
+  .cp-bar { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:12px 18px }
+  .cp-bar strong { font-size:16px }
+  .cp-push { margin-left:auto }
+  .cp-title { border-bottom:1px solid var(--border) }
+  .cp-body { min-height:0; overflow:auto; overscroll-behavior:contain; padding:0 18px 12px }
+  #cp-scene { max-width:min(60vw,300px) }
+  #cp-summary, .cp-meta, #cp-steps { color:var(--muted); font-size:12px }
+  #cp-items { list-style:none; padding:0; margin:0; counter-reset:step }
+  #cp-items li { counter-increment:step; display:flex; gap:10px; padding:14px 0; border-top:1px solid var(--border) }
+  #cp-items li::before { content:counter(step); background:#edf4fb; color:#224061; border-radius:50%;
+    flex:none; width:24px; line-height:24px; text-align:center; height:24px; font-weight:600 }
+  .cp-info { flex:1; min-width:0 }
+  .cp-line { display:flex; gap:6px; align-items:center; flex-wrap:wrap; margin-bottom:4px }
+  .cp-state { border-radius:20px; padding:1px 8px; font-size:11px; font-weight:600; color:#92400e; background:#fef3c7 }
+  .cp-state[data-state=ready] { background:#e7f6f2; color:var(--teal) }
+  .cp-state[data-state=blocked] { background:#fee2e2; color:#991b1b }
+  .cp-command { display:flex; gap:6px; align-items:center; background:var(--bg); margin-top:6px; border-radius:6px; padding:6px 9px }
+  .cp-command button { flex:none }
+  .cp-dialog code { white-space:pre-wrap; font:12px/1.6 Consolas,monospace; user-select:all }
+  #cp-job { padding:10px 12px; background:#edf4fb; border-radius:8px; margin:0 0 10px }
+  #cp-steps { margin:0; padding-left:18px; max-height:100px; overflow:auto }
+  #cp-error, #cp-notice[data-error=true] { color:var(--red) }
+  .cp-foot { border-top:1px solid var(--border); background:var(--bg) }
+  #cp-notice { flex:1 1 180px; color:var(--teal); font-size:12px }
+  #cp-confirm { width:min(560px,94vw) }
+  #cp-plan { padding-left:22px }
+  #cp-plan li { margin:8px 0 }
+  #cp-trust { display:block; background:#fffbeb; padding:10px; border-radius:6px; color:var(--amber) }
+  #cp-digest { display:block; margin:6px 0 }
+  @media (max-width:520px) {
+    .cp-bar { padding:10px 12px }
+    .cp-body { padding:0 12px 10px }
+    #cp-items li { gap:6px }
+    #cp-summary, #cp-notice { flex-basis:100% }
+    .cp-command { flex-wrap:wrap }
+  }
+</style>
+<dialog id="cp-panel" class="cp-dialog" aria-labelledby="cp-heading">
+  <div class="cp-bar cp-title">
+    <strong id="cp-heading">第三方组件管理</strong>
+    <button type="button" class="cp-push" id="cp-close">关闭</button>
+  </div>
+  <div class="cp-bar">
+    <label for="cp-scene">使用场景</label>
+    <select id="cp-scene" autofocus><option value="all">全部组件</option></select>
+    <button type="button" id="cp-refresh">复检</button>
+    <span id="cp-summary" class="cp-push" role="status"></span>
+  </div>
+  <div class="cp-body">
+    <div id="cp-job" hidden>
+      <div class="cp-line">
+        <strong id="cp-stage"></strong>
+        <button type="button" class="cp-push" id="cp-log">查看日志</button>
+        <button type="button" class="danger" id="cp-cancel">取消任务</button>
+      </div>
+      <ol id="cp-steps"></ol>
+      <div id="cp-error"></div>
+    </div>
+    <ol id="cp-items"></ol>
+  </div>
+  <div class="cp-bar cp-foot">
+    <span id="cp-notice" role="status"></span>
+    <button type="button" class="primary" id="cp-prepare" disabled>按顺序准备</button>
+  </div>
+</dialog>
+<dialog id="cp-confirm" class="cp-dialog" aria-labelledby="cp-confirm-heading">
+  <div class="cp-bar cp-title"><strong id="cp-confirm-heading">确认准备步骤</strong></div>
+  <div class="cp-body">
+    <p>仅执行以下步骤，可能联网、写入本地缓存或导入镜像。手动步骤需自行完成后复检。</p>
+    <ol id="cp-plan"></ol>
+    <div id="cp-trust" hidden>
+      缺少可信摘要。请从可信渠道独立核对该文件的 SHA-256，无法核对时请返回。
+      <code id="cp-digest"></code>
+      <label><input type="checkbox" id="cp-approved"> 我已核对，确认导入此文件</label>
+    </div>
+  </div>
+  <div class="cp-bar cp-foot">
+    <button type="button" class="cp-push" id="cp-back" autofocus>返回</button>
+    <button type="button" class="primary" id="cp-start">确认准备</button>
+  </div>
+</dialog>
+<!--COMPONENT_JS-->
+window.componentPanel = (() => {
+  const el = id => document.getElementById("cp-" + id);
+  const panel = el("panel"), confirmBox = el("confirm");
+  const states = {ready:"已就绪", missing:"缺失", blocked:"受阻", unknown:"未知", cached:"已缓存", unverified:"待核验"};
+  const actions = {fetch:"获取源码", download:"下载", verify:"校验", import:"导入镜像", build:"编译", sdk:"准备 SDK"};
+  let scene = "all", images = [], scenes = {all:"全部组件"}, items = [], job = null;
+  let generation = 0, lastCheck = 0, timer, loading = false, posting = false, valid = false;
+  let selected = ["all", []];
+
+  function node(tag, text, cls) {
+    const n = document.createElement(tag);
+    n.textContent = text;
+    if (cls) n.className = cls;
+    return n;
+  }
+  function button(text, fn) {
+    const b = node("button", text, "cp-push");
+    b.type = "button";
+    b.onclick = fn;
+    return b;
+  }
+  function notice(text, error = false) {
+    el("notice").textContent = text;
+    el("notice").dataset.error = error;
+  }
+  function badge(text, ready = false) {
+    el("badge").textContent = text;
+    el("badge").dataset.ready = ready;
+  }
+  async function request(path, payload) {
+    const response = await fetch("/api/components" + path, payload ? {
+      method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(payload)
+    } : {cache:"no-store"});
+    const data = await response.json();
+    if (!response.ok || !data.ok) throw Object.assign(new Error(data.error || "组件服务不可用"), {job:data.job, status:response.status});
+    return data;
+  }
+  function query(id, names) {
+    const params = new URLSearchParams({scene:id});
+    for (const name of names) if (typeof name === "string" && name.trim()) params.append("image", name.trim());
+    return "?" + params;
+  }
+  function automatic(item) {
+    return item.state !== "ready" && Object.hasOwn(actions, item.action);
+  }
+  function controls() {
+    const busy = loading || posting || !!job?.running;
+    el("refresh").disabled = loading || posting;
+    el("scene").disabled = posting;
+    el("cancel").disabled = posting || loading || !job?.cancellable;
+    el("prepare").disabled = busy || !valid || !items.some(automatic);
+    for (const b of el("items").querySelectorAll(".cp-action")) b.disabled = busy || !valid;
+  }
+  function renderItems() {
+    el("items").replaceChildren();
+    for (const item of items) {
+      const row = node("li", ""), info = node("div", "", "cp-info"), line = node("div", "", "cp-line");
+      const state = node("span", states[item.state] || "未知", "cp-state");
+      state.dataset.state = item.state;
+      line.append(node("strong", item.label), state);
+      if (automatic(item)) {
+        const b = button(actions[item.action], () => prepare([item]));
+        b.classList.add("cp-action");
+        line.append(b);
+      }
+      info.append(line);
+      if (item.detail) info.append(node("div", item.detail));
+      const usage = (item.scenes || []).map(id => scenes[id] || id).join("、");
+      const meta = [usage && "用途：" + usage, item.version && "版本：" + item.version, item.license && "许可：" + item.license];
+      info.append(node("div", meta.filter(Boolean).join(" · "), "cp-meta"));
+      if (item.source) info.append(node("div", "来源：" + item.source, "cp-meta"));
+      if (item.path) info.append(node("div", "缓存 / 路径：" + item.path, "cp-meta"));
+      if (item.digest) info.append(node("code", "SHA-256：" + item.digest, "cp-meta"));
+      if (item.hint && item.state !== "ready") {
+        const hint = node("div", "", "cp-command");
+        hint.append(node("code", item.hint));
+        if (!automatic(item)) hint.append(button("复制", async () => {
+          try {
+            await navigator.clipboard.writeText(item.hint);
+            notice("已复制，请核对并手动执行后复检。");
+          } catch {
+            notice("无法访问剪贴板，请选中内容手动复制。", true);
+          }
+        }));
+        info.append(hint);
+      }
+      row.append(info);
+      el("items").append(row);
+    }
+  }
+  function setJob(next) {
+    clearTimeout(timer);
+    if (next?.id || next?.running) job = next;
+    else if (job?.running) job = null;
+    el("job").hidden = !job;
+    if (job) {
+      const status = job.running ? "准备中" : job.ok ? "准备完成" : "任务已结束";
+      el("stage").textContent = [status, job.stage].filter(Boolean).join(" · ");
+      el("error").textContent = job.error || "";
+      el("steps").replaceChildren(...(job.steps || []).map(step => node("li", step)));
+      el("cancel").hidden = !job.running || !job.cancellable;
+      el("log").hidden = !job.op_id;
+      if (job.running) {
+        badge("准备中");
+        timer = setTimeout(poll, 1500);
+      }
+    }
+    controls();
+  }
+  async function poll() {
+    const current = generation;
+    try {
+      const data = await request(query(scene, images) + "&job_only=1");
+      if (current !== generation) return;
+      setJob(data.job);
+      if (!job?.running) await refresh();
+      else notice("关闭窗口不会中断准备，完成后将自动复检。");
+    } catch {
+      if (current !== generation) return;
+      notice("暂时无法获取进度，正在重试。", true);
+      timer = setTimeout(poll, 3000);
+    }
+  }
+  function selectScene(id, names) {
+    scene = id;
+    images = [...names];
+    el("scene").replaceChildren(...Object.entries(scenes).map(([key, label]) => new Option(label, key)));
+    if (!Object.hasOwn(scenes, id)) el("scene").add(new Option(id, id));
+    el("scene").value = id;
+  }
+  async function inspect(id, names, mode) {
+    if (posting) {
+      if (mode !== "check") {
+        selectScene(id, names);
+        valid = false;
+        el("items").replaceChildren();
+        el("summary").textContent = "正在提交任务，请稍后复检。";
+        if (!panel.open) panel.showModal();
+      }
+      return false;
+    }
+    const quiet = mode === "check", current = quiet ? generation : ++generation;
+    const checkId = ++lastCheck;
+    if (!quiet) {
+      clearTimeout(timer);
+      if (confirmBox.open) confirmBox.close();
+      loading = true;
+      controls();
+      el("summary").textContent = "正在检查…";
+      if (mode === "open") {
+        el("items").replaceChildren();
+        selectScene(id, names);
+        if (!panel.open) panel.showModal();
+      }
+    }
+    try {
+      const data = await request(query(id, names));
+      if (current !== generation) return false;
+      const pending = data.items.filter(item => item.state !== "ready").length;
+      const ready = data.ready === true && !pending && !data.job?.running;
+      if (quiet && (loading || job?.running || checkId !== lastCheck)) return ready && !job?.running;
+      scenes = {...scenes, ...data.scenes};
+      selected = [id, [...names]];
+      badge(ready ? "已就绪" : pending ? `${pending} 项待准备` : "待复检", ready);
+      el("open").title = scenes[id] || id;
+      setJob(data.job);
+      if (quiet) return ready;
+      selectScene(id, names);
+      items = data.items;
+      valid = true;
+      el("summary").textContent = `已就绪 ${items.length - pending} / ${items.length}`;
+      renderItems();
+      notice(job?.running ? "关闭窗口不会中断准备，完成后将自动复检。" :
+        ready ? "组件已就绪，请返回原操作重试。" : "按需准备；手动步骤完成后请复检。");
+      if (mode === "require" && !ready && !panel.open) panel.showModal();
+      return ready;
+    } catch (err) {
+      if (current !== generation) return false;
+      if (err.status === 403 && mode === "require") return true; // 远程保留原工作流，后端仍独立预检
+      if (!job?.running && (!quiet || checkId === lastCheck)) badge("检查失败");
+      if (!quiet) {
+        selectScene(id, names);
+        valid = false;
+        el("summary").textContent = "检查失败";
+        el("items").replaceChildren();
+        notice(err.status === 403 ? "组件管理仅允许在本机通过 localhost 或 127.0.0.1 访问。" :
+          "暂时无法检查组件，请确认工作台服务可用后复检。", true);
+        if (mode === "require" && !panel.open) panel.showModal();
+        if (job?.running) timer = setTimeout(poll, 3000);
+      }
+      return false;
+    } finally {
+      if (!quiet && current === generation) {
+        loading = false;
+        controls();
+      }
+    }
+  }
+  const open = (id = "all") => inspect(id, [], "open");
+  const check = (id, names = []) => inspect(id, names, "check");
+  const refresh = () => inspect(scene, images, "refresh");
+  const require = (id, names = []) => inspect(id, names, "require");
+
+  async function submit(action, payload) {
+    if (posting || loading || (action === "start" && (!valid || job?.running))) return;
+    posting = true;
+    generation++;
+    clearTimeout(timer);
+    controls();
+    notice("正在提交…");
+    try {
+      const data = await request("/" + action, payload);
+      setJob(data.job);
+      notice(job?.running ? "任务进行中，完成后将自动复检。" : "正在复检…");
+    } catch (e) {
+      valid = false;
+      if (e.job || job?.running) setJob(e.job || job);
+      notice("无法确认任务状态，请复检后再试。" + (e.message || ""), true);
+      return;
+    } finally {
+      posting = false;
+      controls();
+    }
+    if (!job?.running) await refresh();
+  }
+  function prepare(plan) {
+    if (!valid || loading || posting || job?.running || !plan.length) return;
+    const payload = {ids:plan.map(item => item.id), confirmed:true};
+    const unverified = plan.filter(item => item.action === "import" && item.state === "unverified");
+    if (unverified.length > 1) return notice("请逐项核对并导入缺少可信摘要的镜像。", true);
+    const digest = unverified[0]?.digest;
+    if (unverified.length && !/^[a-f0-9]{64}$/i.test(digest || "")) {
+      return notice("未取得完整的 SHA-256，无法确认导入。请先校验并复检。", true);
+    }
+    el("plan").replaceChildren(...plan.map(item => {
+      const step = node("li", `${actions[item.action]} · ${item.label}`);
+      step.append(node("div", [item.version, item.source, item.path].filter(Boolean).join(" · "), "cp-meta"));
+      return step;
+    }));
+    el("trust").hidden = !digest;
+    el("digest").textContent = digest || "";
+    el("approved").checked = false;
+    el("start").disabled = !!digest;
+    el("approved").onchange = () => el("start").disabled = !!digest && !el("approved").checked;
+    el("start").onclick = () => {
+      if (!confirmBox.open || (digest && !el("approved").checked)) return;
+      if (digest) payload.approved_digest = digest;
+      confirmBox.close();
+      return submit("start", payload);
+    };
+    confirmBox.showModal();
+  }
+  el("open").onclick = () => inspect(...selected, "open");
+  el("close").onclick = () => panel.close();
+  el("back").onclick = () => confirmBox.close();
+  el("refresh").onclick = refresh;
+  el("scene").onchange = () => open(el("scene").value);
+  el("prepare").onclick = () => prepare(items.filter(automatic));
+  el("cancel").onclick = () => {
+    if (job?.running && job.cancellable) return submit("cancel", {id:job.id});
+  };
+  el("log").onclick = async () => {
+    if (!job?.op_id || !window.workbenchOps?.open) return notice("操作日志暂不可用。", true);
+    panel.close();
+    try { await window.workbenchOps.open(job.op_id); }
+    catch {
+      if (!panel.open) panel.showModal();
+      notice("操作日志暂不可用。", true);
+    }
+  };
+  check("all");
+  return {open, check, refresh, require};
+})();

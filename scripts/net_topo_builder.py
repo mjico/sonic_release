@@ -2650,6 +2650,8 @@ def list_saved_templates() -> dict:
                 "link_count": meta.get("link_count", 0),
                 "nodes_preview": meta.get("nodes_preview", ""),
                 "node_ids": meta.get("node_ids", []),
+                "images": sorted({c["image"] for c in meta.get("containers") or []
+                                  if isinstance(c, dict) and isinstance(c.get("image"), str) and c["image"]}),
                 "lab_c": bool(meta.get("lab_c")),
                 "updated_at": meta.get("updated_at", ""),
                 "is_auto_backup": bool(meta.get("is_auto_backup", tid == AUTO_BACKUP_ID)),
@@ -2912,7 +2914,7 @@ def clear_topology(
 
 def check_lab_c_ready():
     import mclag_vs_lab
-    pf = mclag_vs_lab.preflight(fix=True)
+    pf = mclag_vs_lab.preflight(fix=False, required_only=True)
     bad = [f"{c['msg']}：{c['fix']}" for c in pf["checks"] if c["required"] and not c["ok"]]
     if bad:
         raise RuntimeError("；".join(bad))
@@ -2976,6 +2978,7 @@ def load_topology_template(tpl_id: str, clear_first: bool = True, current_ui_sta
     n_sonic = sum(1 for sp in specs if sp.get("kind") == "sonic" and sp.get("started"))
     child_env = os.environ.copy()
     child_env["_WB_CMD_LOGGED"] = "1"
+    child_env["_WB_GUIDED"] = "1"
     t0 = time.perf_counter()
     proc = subprocess.run(["bash", "-c", script_text], capture_output=True, text=True,
                           timeout=45 + 10 * len(specs) + (150 + 30 * n_sonic if n_sonic else 0), env=child_env)

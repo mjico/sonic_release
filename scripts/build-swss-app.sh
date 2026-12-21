@@ -11,6 +11,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+readonly guided="${_WB_GUIDED:-}"
 # shellcheck source=load-lab-env.sh
 source "$SCRIPT_DIR/load-lab-env.sh"
 
@@ -89,7 +90,7 @@ fi
 if [[ "$MODE" == "clean" ]]; then
   echo "==== [CLEAN] 清理 $TARGET 构建产物 ($BUILD_DIR/$TARGET) ===="
   if [[ -d "$BUILD_DIR/$TARGET" ]] && docker image inspect "$SDK_IMAGE" >/dev/null 2>&1; then
-    docker run --rm -v /root/src:/root/src -w "$BUILD_DIR" "$SDK_IMAGE" -c "make -C $TARGET clean || true"
+    docker run --pull=never --rm -v /root/src:/root/src -w "$BUILD_DIR" "$SDK_IMAGE" -c "make -C $TARGET clean || true"
   else
     rm -rf "$BUILD_DIR/$TARGET"/*.o "$BUILD_DIR/$TARGET/.deps"
   fi
@@ -97,18 +98,26 @@ if [[ "$MODE" == "clean" ]]; then
   exit 0
 fi
 
-bash "$SCRIPT_DIR/setup-sonic-vs-sdk.sh"
-if [[ ! -f "$SRC_ORIGIN/configure.ac" ]]; then
-  echo "FAIL: 未找到 sonic-swss 源码 ($SRC_ORIGIN/configure.ac)" >&2
+if [[ -z "$guided" ]]; then
+  bash "$SCRIPT_DIR/setup-sonic-vs-sdk.sh"
+fi
+if [[ ! -f "$SRC_ORIGIN/configure.ac" || ! -d "$SRC_ORIGIN/$TARGET" ]]; then
+  echo "FAIL: 未找到 sonic-swss 源码 ($SRC_ORIGIN/$TARGET)，请先到顶部组件管理准备。" >&2
   exit 2
 fi
 
+if [[ -n "$guided" ]]; then
+  if ! docker image inspect "$SDK_IMAGE" >/dev/null 2>&1; then
+    echo "FAIL: SDK 镜像 $SDK_IMAGE 未就绪，请先到顶部组件管理准备。" >&2
+    exit 2
+  fi
+fi
 
 if [[ "$OPEN_SHELL" -eq 1 ]]; then
   mkdir -p "$BUILD_DIR/$TARGET" "$STAGE_DIR"
   echo ">>> 进入 SONiC SWSS ($TARGET) 编译容器 ($SDK_IMAGE)，当前目录: $BUILD_DIR/$TARGET"
   echo ">>> 可直接执行: make -j\$(nproc) V=1"
-  exec docker run --rm -it --network host \
+  exec docker run --pull=never --rm -it --network host \
     -v /root/src:/root/src -v /opt:/opt -v "$REPO_ROOT":"$REPO_ROOT" \
     -w "$BUILD_DIR/$TARGET" "$SDK_IMAGE"
 fi
@@ -168,7 +177,7 @@ if [[ -f "$BUILD_DIR/Makefile" && -f "$BUILD_DIR/$TARGET/Makefile" ]]; then
     echo "  共同步更新 ${changed} 个源码文件"
     if [[ "$MODE" == "full" ]]; then
       echo "==== [FULL REBUILD] 清理 $TARGET 旧目标文件并全量重编该组件 ===="
-      docker run --rm -v /root/src:/root/src -w "$BUILD_DIR" "$SDK_IMAGE" -c "make -C $TARGET clean >/dev/null 2>&1 || true"
+      docker run --pull=never --rm -v /root/src:/root/src -w "$BUILD_DIR" "$SDK_IMAGE" -c "make -C $TARGET clean >/dev/null 2>&1 || true"
     else
       echo "==== [FAST INCREMENTAL BUILD] 仅增量编译变更目标文件 ($TARGET) ===="
     fi
@@ -186,7 +195,7 @@ if [[ "$NEED_CONFIGURE" -eq 1 ]]; then
 fi
 
 echo "[CMD] docker run --rm -v /root/src:/root/src -v /opt:/opt -w $BUILD_DIR $SDK_IMAGE -c 'make -C $TARGET -j$JOBS $V_ARG && make -C $TARGET DESTDIR=$STAGE_DIR install'"
-docker run --rm --network host --memory=4g \
+docker run --pull=never --rm --network host --memory=4g \
   -v /root/src:/root/src -v /opt:/opt -v "$REPO_ROOT":"$REPO_ROOT" \
   -w "$BUILD_DIR" "$SDK_IMAGE" -c "
     set -euo pipefail

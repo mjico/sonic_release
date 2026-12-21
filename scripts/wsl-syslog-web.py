@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import syslog
@@ -32,6 +33,8 @@ import net_topo_builder as topo_builder
 import packet_capture
 import lldp_lab
 import cmd_logger
+import op_logger
+import component_manager
 import lab_nodes
 import lab_test_center
 import device_registry
@@ -197,6 +200,7 @@ class MclagJobManager:
         self.kind = ""
         self.started_at = 0.0
         self.exit_code: int | None = None
+        self.op_id = ""
         self.progress_path = os.path.join(mclag_lab.STATE_DIR, "job-progress.jsonl")
         self.log_path = os.path.join(mclag_lab.STATE_DIR, "job.log")
 
@@ -215,8 +219,27 @@ class MclagJobManager:
                 cmd = ["systemd-run", "--scope", "--quiet", "--collect", f"--unit=sonic-lab-mclag-{kind}-{int(time.time())}", *cmd]
             with open(self.log_path, "w", encoding="utf-8") as log_fp:
                 self.proc = subprocess.Popen(cmd, stdout=log_fp, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                             env={**os.environ, "PYTHONUNBUFFERED": "1"}, start_new_session=True)
+                                             env={**os.environ, "PYTHONUNBUFFERED": "1", "_WB_GUIDED": "1"}, start_new_session=True)
             self.kind, self.started_at, self.exit_code = kind, time.time(), None
+            self.op_id = cmd_logger.operation_id.get()
+            if self.op_id:
+                job = dict(running=True, id=f"{int(self.started_at)}-{self.proc.pid}")
+                def wait_for_job(proc):
+                    count = 0
+                    while proc.poll() is None:
+                        try:
+                            proc.wait(timeout=2)
+                        except subprocess.TimeoutExpired:
+                            try:
+                                current = len(cmd_logger.tail_lines(self.progress_path, 1000))
+                            except OSError:
+                                continue
+                            if current > count:
+                                count = current
+                                op_logger.event("progress", job_id=job["id"], step=count)
+                    job.update(ok=proc.wait() == 0, running=False)
+                threading.Thread(target=op_logger.worker(wait_for_job, job),
+                                 args=(self.proc,), daemon=True).start()
         cmd_logger.log_command(cmd, returncode="BG", stdout=f"后台任务 pid={self.proc.pid}", category="MCLAG")
         return self.status()
 
@@ -225,6 +248,7 @@ class MclagJobManager:
             if self.proc is not None and self.exit_code is None:
                 self.exit_code = self.proc.poll()
             kind, started, exit_code = self.kind, self.started_at, self.exit_code
+            op_id = self.op_id
             running = self.proc is not None and exit_code is None
         if not kind:
             return {"kind": "", "running": False, "steps": [], "log_tail": ""}
@@ -244,7 +268,7 @@ class MclagJobManager:
         except OSError:
             pass
         return {"kind": kind, "running": running, "started_at": started, "exit_code": exit_code,
-                "steps": steps[-80:], "log_tail": tail}
+                "steps": steps[-80:], "log_tail": tail, "op_id": op_id}
 
 
 MCLAG_JOBS = MclagJobManager()
@@ -1196,6 +1220,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       </div>
     </div>
     <div class="header-right">
+      <!--COMPONENT_PANEL-->
       <div class="tpl-bar">
         <label for="tplSelect">实验模板</label>
         <select id="tplSelect" style="max-width:min(440px,60vw)">
@@ -1762,6 +1787,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
         <!-- Tab 9: 交互式控制台与全量执行命令持久化日志 -->
         <div class="btab-pane" id="btab-cmdlog">
+          <!--OP_PANEL-->
           <div class="row" style="margin-bottom:8px;padding-bottom:8px;border-bottom:1px solid #e2e8f0;">
             <label style="color:#0b2545;">执行空间：</label>
             <select id="cmdLogScopeSel"></select>
@@ -1901,6 +1927,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
           <span id="topoErrTitle">⚠️ 操作被拦截 / 存在依赖关系</span>
           <span class="row">
             <button id="topoErrForceBtn" class="danger" style="display:none;">⚠️ 已知晓依赖，强制连带执行</button>
+            <button id="topoErrLogBtn" class="mini-btn" hidden>查看操作日志</button>
             <button id="topoErrCloseBtn" class="mini-btn">× 关闭提示</button>
           </span>
         </div>
@@ -2801,7 +2828,12 @@ INDEX_HTML = r"""<!DOCTYPE html>
   function syncTemplateActions() {
     document.getElementById("delTopoTplBtn").disabled = tplSelect.disabled || !tplSelect.value.startsWith("saved:");
   }
-  tplSelect.addEventListener("change", syncTemplateActions);
+  tplSelect.addEventListener("change", () => {
+    syncTemplateActions();
+    const meta = cachedSavedTemplates.find(t => "saved:" + t.id === tplSelect.value);
+    window.componentPanel?.check(BUILTIN_TPL_SPECS[tplSelect.value]?.backend ||
+      (meta ? (meta.lab_c ? "lab_c" : "custom") : "all"), meta?.images || []);
+  });
   document.getElementById("monitorHostBtn").onclick = () => {
     document.getElementById("hideIdleHostChk").checked = false;
     document.getElementById("topoGroupSel").value = "all";
@@ -2823,7 +2855,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
       job = st.job;
     }
     await mlRefresh(true);
-    if (job.exit_code !== 0) throw new Error(`M-LAG 搭建或验证失败：${String(job.log_tail || "").slice(-600)}`);
+    if (job.exit_code !== 0) throw new Error(`M-LAG 搭建或验证失败：${String(job.log_tail || "").slice(-600)}` +
+      (job.op_id ? `\n操作编号：${job.op_id}` : ""));
   }
 
   deployBtn.onclick = async () => {
@@ -2837,6 +2870,10 @@ INDEX_HTML = r"""<!DOCTYPE html>
     btns.forEach(el => el.disabled = true);
     syncTemplateActions();
     try {
+      if (window.componentPanel && !await window.componentPanel.require(
+        spec?.backend || (meta?.lab_c ? "lab_c" : "custom"), meta?.images || [])) {
+        return templateStatus("请先复检所需组件，再重新搭建。当前拓扑未改动。", true);
+      }
       await fetchTopology();
       const mode = await askTemplateLoadMode({title, targetNodes: targets, backup: meta?.id === "_auto_backup_before_clear"});
       if (mode === "cancel") return;
@@ -3606,6 +3643,10 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
   function showTopoError(title, msg, forceCallback = null) {
     const box = document.getElementById("topoErrBox");
+    const op = String(msg).match(/操作编号：([a-f0-9]{16})/);
+    const logBtn = document.getElementById("topoErrLogBtn");
+    logBtn.hidden = !op;
+    logBtn.onclick = op ? () => window.workbenchOps.open(op[1]) : null;
     document.getElementById("topoErrTitle").textContent = `⚠️ ${title}`;
     document.getElementById("topoErrBody").textContent = msg;
     const fBtn = document.getElementById("topoErrForceBtn");
@@ -3636,7 +3677,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
     });
     const data = await resp.json();
     if (!data.ok) {
-      const err = new Error(data.error || "操作失败");
+      const id = resp.headers?.get("X-Operation-ID");
+      const err = new Error((data.error || "操作失败") + (id ? `\n操作编号：${id}` : ""));
       err.apiData = data;
       throw err;
     }
@@ -5212,6 +5254,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     } catch (_) {}
   }
   document.getElementById("newCtrKind").addEventListener("change", () => fillCtrImageSel(true));
+  document.getElementById("cp-panel").addEventListener("close", loadCtrImages);
   loadCtrImages();
 
   async function withCtrBusy(msg, fn) {
@@ -5264,7 +5307,9 @@ INDEX_HTML = r"""<!DOCTYPE html>
     const kind = document.getElementById("newCtrKind").value;
     const image = document.getElementById("newCtrImage").value;
     if (!name) return alert("请输入容器节点名");
-    if (!image) return alert("请选择镜像");
+    if (!image && kind === "sonic") return window.componentPanel.open("sonic");
+    if (!image) return alert("请先由管理员导入可信的 Linux 主机镜像，再刷新镜像列表。");
+    if (!await window.componentPanel.require(kind === "sonic" ? "sonic" : "custom", [image])) return;
     await withCtrBusy(`正在创建 docker:${name}`, () => runTopoMutation(
       `创建容器节点 docker:${name}（${kind === "sonic" ? "sonic-vs 交换机" : "Linux 主机"}）`,
       "/api/topo/container", { action: "create", name, kind, image },
@@ -5525,6 +5570,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
             <span>
               <span style="color:#94a3b8;">[${escHtml(it.ts)}]</span>
               <span style="color:#38bdf8;font-weight:700;margin:0 6px;">[${escHtml(it.category)}]</span>
+              ${it.op_id ? `<span style="color:#94a3b8">${escHtml(it.op_id)}</span>` : ""}
               ${rcBadge}
               <span style="color:#64748b;font-size:11px;margin-left:6px;">${Number(it.duration_ms || 0).toFixed(1)}ms</span>
             </span>
@@ -6747,7 +6793,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const res = await (await fetch("/api/mclag/preflight")).json();
       if (!res.ok) throw new Error(res.error || "检查失败");
       box.innerHTML = `<div class="ml-box-head">🩺 环境检查：${res.ready ? mlTag("可以搭建", "ok") : mlTag("有必需项未通过", "bad")}
-          <span class="ml-hint">「搭建实验」会自动尝试加载内核模块、启动 docker、导入镜像</span>
+          <button class="mini-btn" data-ml-components="1">检查与准备实验 C 组件</button>
+          <span class="ml-hint">搭建前请先完成组件复检，服务与内核变更需手动执行。</span>
           <span style="flex:1;"></span><button class="mini-btn" data-ml-hide-pf="1">× 收起</button></div>
         <table class="ml-table"><tbody>${res.checks.map(c => `<tr><td style="width:24px;">${c.ok ? "✅" : c.required ? "❌" : "⚠️"}</td>
           <td>${mlE(c.msg)}</td><td>${c.ok ? "" : `<code>${mlE(c.fix)}</code>`}</td></tr>`).join("")}</tbody></table>`;
@@ -6758,6 +6805,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     }
   });
   document.getElementById("mlPreflightBox").addEventListener("click", e => {
+    if (e.target.closest("[data-ml-components]")) window.componentPanel.open("lab_c");
     if (e.target.closest("[data-ml-hide-pf]")) document.getElementById("mlPreflightBox").style.display = "none";
   });
   document.getElementById("mlJobBox").addEventListener("click", e => {
@@ -6830,6 +6878,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
   /*WIRE_JS*/
   /*DEVICE_JS*/
   /*ENDPOINT_JS*/
+  /*OP_JS*/
+  /*COMPONENT_JS*/
   /*TEST_JS*/
   /*LLDP_JS*/
   /*BUILD_JS*/
@@ -6887,6 +6937,12 @@ with open(os.path.join(SCRIPT_DIR, "endpoint_panel.html"), encoding="utf-8") as 
 ep_plan, ep_center = ep_markup.split("<!--ENDPOINT_CENTER-->")
 INDEX_HTML = INDEX_HTML.replace("<!--ENDPOINT_PLAN-->", ep_plan).replace("<!--ENDPOINT_CENTER-->", ep_center)
 INDEX_HTML = INDEX_HTML.replace("/*ENDPOINT_JS*/", ep_script)
+with open(os.path.join(SCRIPT_DIR, "op_panel.html"), encoding="utf-8") as panel_file:
+    op_markup, op_script = panel_file.read().split("<!--OP_JS-->")
+INDEX_HTML = INDEX_HTML.replace("<!--OP_PANEL-->", op_markup).replace("/*OP_JS*/", op_script)
+with open(os.path.join(SCRIPT_DIR, "component_panel.html"), encoding="utf-8") as panel_file:
+    component_markup, component_script = panel_file.read().split("<!--COMPONENT_JS-->")
+INDEX_HTML = INDEX_HTML.replace("<!--COMPONENT_PANEL-->", component_markup).replace("/*COMPONENT_JS*/", component_script)
 
 
 class WorkbenchHandler(BaseHTTPRequestHandler):
@@ -6894,8 +6950,23 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         pass
 
     def _send_json(self, data: dict, status: int = HTTPStatus.OK):
+        op_id = cmd_logger.operation_id.get()
+        if op_id and isinstance(data, dict):
+            job = data.get("job")
+            failed = status >= 400 or data.get("ok") is False or data.get("rc", 0) not in (0, "BG", None)
+            result = ("rejected" if status in (403, 409) else "failed") if failed else "success"
+            if not failed and isinstance(job, dict) and job.get("running"):
+                result = "accepted"
+            code = data.get("code")
+            if failed and not code:
+                code = "MISSING_IMAGE" if "缺少本地镜像" in str(data.get("error")) else (
+                    "DEPENDENCY" if data.get("has_dependency") else "FAILED")
+            self.op_result = dict(result=result, status=int(status), code=code, rc=data.get("rc"),
+                                  job_id=job.get("id") if isinstance(job, dict) else None)
         payload = json.dumps(data, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
+        if op_id:
+            self.send_header("X-Operation-ID", op_id)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(payload)))
@@ -6917,6 +6988,31 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+        elif parsed.path == "/api/components":
+            if not self._local_device_request():
+                return self._send_json(dict(ok=False, error="请从本机同源访问组件管理"), 403)
+            try:
+                self._send_json(self.server.components.inspect(params))
+            except ValueError as exc:
+                self._send_json(dict(ok=False, error=str(exc)), 400)
+            except (OSError, subprocess.SubprocessError):
+                self._send_json(dict(ok=False, error="本机组件检查失败，请检查工具与目录权限"), 503)
+        elif parsed.path in ("/api/oplog", "/api/oplog/export"):
+            if not self._local_device_request():
+                return self._send_json(dict(ok=False, error="请从本机同源访问操作日志"), 403)
+            journal = self.server.ops
+            report = journal.query(params)
+            if parsed.path == "/api/oplog":
+                return self._send_json(report)
+            raw = b"".join((json.dumps(it) + "\n").encode() for it in report["items"])
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-ndjson")
+            self.send_header("Content-Disposition", 'attachment; filename="workbench-ops.jsonl"')
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            journal.write("oplog/export", "success")
         elif parsed.path == "/api/devices":
             if not self._local_device_request():
                 self._send_json({"ok": False, "error": "请从本机 localhost 访问设备管理"}, 403)
@@ -6991,7 +7087,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             self._send_json(mclag_status(params.get("logs", ["0"])[0] == "1"))
         elif parsed.path == "/api/mclag/preflight":
             try:
-                res = mclag_lab.preflight(fix=False)
+                res = mclag_lab.preflight(fix=False, required_only=True)
                 self._send_json({"ok": True, "ready": res["ok"], "checks": res["checks"]})
             except Exception as e:
                 self._send_json({"ok": False, "error": str(e)})
@@ -7065,6 +7161,36 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 and self.headers.get("Origin", "http://" + host) == "http://" + host
                 and self.headers.get("Sec-Fetch-Site", "same-origin") in ("same-origin", "none"))
 
+    def _components_busy(self):
+        return hasattr(self.server, "components") and self.server.components.status().get("running")
+
+    def _components_post(self, path):
+        if not self._local_device_request():
+            return self._send_json(dict(ok=False, error="仅允许本机同源组件请求"), 403)
+        try:
+            if self.headers.get_content_type() != "application/json" or not 0 < int(self.headers.get("Content-Length", 0)) <= 65536:
+                raise ValueError("需要不超过 64 KiB 的 JSON")
+            body = self._read_json_body()
+            if not isinstance(body, dict):
+                raise ValueError("需要 JSON 对象")
+            manager, tests = self.server.components, self.server.tests
+            if path == "/api/components/cancel":
+                job = manager.cancel(body)
+            elif path == "/api/components/start":
+                with tests.lock:
+                    if (tests.inflight or tests.pending.exists() or tests.job.get("running")
+                            or self._components_busy() or TEMPLATE_LOCK.locked() or MCLAG_JOBS.running()
+                            or APP_BUILDS.running() or ISSU_JOBS.running()):
+                        return self._send_json(dict(ok=False, error="工作台忙或有待恢复的测试备份，请稍后复检"), 409)
+                    job = manager.start(body)
+            else:
+                raise ValueError("未知组件操作")
+        except (ValueError, RecursionError) as exc:
+            return self._send_json(dict(ok=False, error=str(exc)), 400)
+        except RuntimeError:
+            return self._send_json(dict(ok=False, error="暂时无法启动准备任务"), 503)
+        self._send_json(dict(ok=True, job=job))
+
     def _devices_post(self, path):
         if not self._local_device_request():
             self._send_json({"ok": False, "error": "仅允许本机同源设备请求"}, 403)
@@ -7088,7 +7214,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 result = devices.query(key, body["revision"], op, body.get("params"), verify=action == "verify")
             else:
                 with tests.lock:
-                    if (tests.inflight or tests.job.get("running") or ISSU_JOBS.running()
+                    if (self._components_busy() or tests.inflight or tests.job.get("running") or ISSU_JOBS.running()
                             or MCLAG_JOBS.running() or APP_BUILDS.running() or tests.pending.exists()):
                         raise device_registry.DeviceError("工作台忙或有待恢复任务，暂不能变更设备")
                     result = devices.change(action, key, body)
@@ -7103,6 +7229,20 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
+        journal = getattr(self.server, "ops", None)
+        if not journal or path == "/api/lldp/status":
+            return self._post(path)
+        with op_logger.operation(journal, op_logger.route(path)):
+            started = time.monotonic()
+            self.op_result = dict(result="failed", code="NO_RESPONSE")
+            try:
+                return self._post(path)
+            finally:
+                op_logger.event(**self.op_result, ms=int((time.monotonic() - started) * 1000))
+
+    def _post(self, path):
+        if path.startswith("/api/components/"):
+            return self._components_post(path)
         if path == "/api/devices" or path.startswith(("/api/devices/", "/api/tests/endpoints/")):
             self._devices_post(path)
             return
@@ -7118,13 +7258,16 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 if path.startswith("/api/tests/"):
                     if action == "start" and self.server.devices.has_bindings() and not self._local_device_request():
                         raise ValueError("有物理绑定时仅允许本机同源测试")
-                    result = tests.request(action, body)
+                    with tests.lock:
+                        if action != "stop" and self._components_busy():
+                            return self._send_json(dict(ok=False, error="请等待组件准备完成"), 409)
+                        result = tests.request(action, body)
                 elif action == "start":
                     # Serialize admission with test starts and the inflight counter.
                     with tests.lock:
                         if self.server.devices.has_bindings():
                             raise ValueError("存在物理绑定，禁止 ISSU 升级")
-                        if (tests.pending.exists() or tests.job.get("running") or tests.inflight
+                        if (self._components_busy() or tests.pending.exists() or tests.job.get("running") or tests.inflight
                                 or TEMPLATE_LOCK.locked() or MCLAG_JOBS.running()
                                 or APP_BUILDS.running() or ISSU_JOBS.running()):
                             self._send_json({"ok": False, "error": "工作台正忙或有待恢复的测试备份，无法启动 ISSU"},
@@ -7142,6 +7285,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 self._send_json(result)
             return
         with tests.lock:
+            if self._components_busy() and path not in ("/api/lldp/status", "/api/traffic/stop", "/api/capture/stop"):
+                return self._send_json(dict(ok=False, error="请等待组件准备完成"), 409)
             if self.server.devices.has_bindings():
                 if path.startswith("/api/mclag/") or path in ("/api/template/init", "/api/topo/recovery"):
                     self._send_json({"ok": False, "error": "请先解除物理绑定再执行专用编排或自动重建"}, 409)
@@ -7228,8 +7373,14 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 )
                 self._send_json(res)
             elif parsed.path == "/api/template/init":
+                scene = str(body.get("template", ""))
+                if body.get("clear_first") and scene in ("lab_a", "l2_dc_vlan", "vxlan_dc", "lab_b_vs", "lldp_vs"):
+                    missing = [r["label"] for r in component_manager.catalog(scene) if r["state"] != "ready"]
+                    if missing:
+                        return self._send_json(dict(ok=False, code="DEPENDENCY",
+                            error="当前拓扑未改动。请在顶部组件管理复检：" + "、".join(missing)), 409)
                 self._send_json(run_template_init(
-                    str(body.get("template", "")),
+                    scene,
                     clear_first=bool(body.get("clear_first", False)),
                     current_ui_state=body.get("current_ui_state") if isinstance(body.get("current_ui_state"), dict) else None,
                 ))
@@ -7527,7 +7678,10 @@ def main():
     plat_str = "Windows WSL2" if lab_config.is_wsl() else "Native Linux"
     prot_ifs = ", ".join(sorted(lab_config.get_protected_host_ifaces()))
     server = ThreadingHTTPServer((args.host, args.port), WorkbenchHandler)
+    server.ops = op_logger.Journal()
+    server.components = component_manager.Manager(APP_BUILDS._file_lock)
     server.tests = lab_test_center.Center(sys.modules[__name__], server.server_port)
+    server.tests.components = server.components
     server.devices = device_registry.Registry(allow_ssh=server.server_address[0] == "127.0.0.1")
     server.tests.devices = server.devices
     APP_BUILDS.tests = server.tests
@@ -7539,13 +7693,19 @@ def main():
     print(f" 当前使用 teamd : {ACTIVE_TEAMD_BIN}")
     print(f" 保护宿主机网卡 : {prot_ifs}")
     print(f" 命令审计日志   : {cmd_logger.resolve_cmd_log_path()}")
+    print(f" 工作台操作日志 : {server.ops.path}")
     print("============================================================")
+    server.ops.startup()
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         TRAFFIC_MGR.stop()
         PCAP_MGR.stop()
         print("\n已停止。")
+    finally:
+        server.ops.write("service", "stop")
+        server.server_close()
 
 
 if __name__ == "__main__":

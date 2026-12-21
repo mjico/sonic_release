@@ -12,6 +12,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+readonly guided="${_WB_GUIDED:-}"
 # shellcheck source=load-lab-env.sh
 source "$SCRIPT_DIR/load-lab-env.sh"
 
@@ -63,6 +64,18 @@ if ((OPEN_SHELL == 1)); then
   exec bash -i
 fi
 
+check_guided_deps() {
+  local missing=() pkg
+  for pkg in gcc make autoconf automake libtoolize pkg-config file patch; do
+    command -v "$pkg" >/dev/null || missing+=("$pkg")
+  done
+  pkg-config --exists libnl-3.0 libnl-genl-3.0 libnl-route-3.0 || missing+=("libnl3 开发包")
+  if ((${#missing[@]})); then
+    echo "FAIL: 缺少宿主编译依赖 ${missing[*]}，请按顶部组件管理指引手动安装。" >&2
+    exit 2
+  fi
+}
+
 install_build_deps() {
   local missing=()
   if command -v dpkg >/dev/null 2>&1; then
@@ -84,6 +97,10 @@ install_build_deps() {
 # 仓库内没有 sonic-buildimage 源码时，只稀疏克隆 src/iccpd
 fetch_sources() {
   [[ -f "$SRC_ORIGIN/configure.ac" ]] && return 0
+  if [[ -n "$guided" ]]; then
+    echo "FAIL: 缺少 iccpd 源码，请先到顶部组件管理准备 SONiC Buildimage。" >&2
+    exit 2
+  fi
   bash "$SCRIPT_DIR/fetch-sources.sh" iccpd
 }
 
@@ -142,6 +159,9 @@ sync_sources() {
 }
 
 fetch_sources
+if [[ -n "$guided" ]]; then
+  check_guided_deps
+fi
 
 need_full=1
 if [[ "$MODE" == "--fast" && -f "$SRC/Makefile" ]]; then
@@ -189,7 +209,9 @@ fi
 
 if ((need_full == 1)); then
   echo "==== [FULL BUILD] 准备编译依赖并全量静态构建到 $PREFIX ===="
-  install_build_deps
+  if [[ -z "$guided" ]]; then
+    install_build_deps
+  fi
   rm -rf "$SRC"
   sync_sources
   cd "$SRC"

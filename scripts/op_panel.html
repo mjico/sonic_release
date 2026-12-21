@@ -1,0 +1,85 @@
+<details id="wbOps" style="margin:0 0 12px;padding:10px;border:1px solid #cbd5e1;border-radius:8px;background:#f8fafc">
+  <summary style="cursor:pointer;font-weight:700;color:#12385c">工作台操作日志 · 按操作编号追踪任务</summary>
+  <div class="row" style="margin-top:10px;flex-wrap:wrap">
+    <label>起始 <input id="opsFrom" type="datetime-local"></label>
+    <label>截止 <input id="opsTo" type="datetime-local"></label>
+    <select id="opsModule" aria-label="模块"><option value="">全部模块</option></select>
+    <select id="opsResult" aria-label="结果"><option value="">全部结果</option></select>
+    <input id="opsQuery" placeholder="操作编号、任务号或关键词" aria-label="操作日志关键词">
+    <button id="opsLoad" class="teal">查询</button>
+    <button id="opsExport">导出脱敏 JSONL</button>
+  </div>
+  <p id="opsInfo" role="status" style="overflow-wrap:anywhere"></p>
+  <div style="overflow:auto;max-height:330px">
+    <table style="width:100%;white-space:nowrap;text-align:left">
+      <thead><tr><th>本地时间</th><th>操作</th><th>结果 / 阶段</th><th>状态 / 耗时</th><th>操作编号 / 关联命令</th><th>任务号</th></tr></thead>
+      <tbody id="opsRows"></tbody>
+    </table>
+  </div>
+</details>
+<!--OP_JS-->
+window.workbenchOps = (() => {
+  const el = id => document.getElementById("ops" + id);
+  const box = document.getElementById("wbOps");
+  const labels = {start:"启动",stop:"退出",interrupted:"上次中断",accepted:"已受理",running:"执行中",
+    progress:"进度",success:"成功",failed:"失败",cancelled:"取消",rejected:"已拒绝",skipped:"有跳过"};
+  for (const [key,name] of Object.entries(labels)) el("Result").add(new Option(name,key));
+  const moduleName = {service:"服务",topo:"拓扑",devices:"设备",components:"第三方组件",
+    tests:"测试",issu:"ISSU","app-build":"编译与版本",mclag:"M-LAG",cmdlog:"控制台",template:"模板",
+    capture:"抓包",traffic:"发流",oplog:"操作日志",link:"连线"};
+  function filters() {
+    const params = new URLSearchParams({q:el("Query").value.trim(),module:el("Module").value,result:el("Result").value});
+    for (const key of ["From","To"]) {
+      const value = el(key).value;
+      if (value) params.set(key.toLowerCase(), new Date(Date.parse(value)+(key==="To"?59999:0)).toISOString().replace("Z","+00:00"));
+    }
+    return params;
+  }
+  let seq=0;
+  async function load() {
+    const current=++seq;
+    el("Rows").replaceChildren();
+    el("Info").textContent="正在读取…";
+    try {
+      const data=await (await fetch("/api/oplog?"+filters())).json();
+      if(current!==seq)return;
+      if (!data.ok) throw Error(data.error);
+      if (el("Module").length===1) for(const key of data.modules) el("Module").add(new Option(moduleName[key]||key,key));
+      el("Info").textContent=`${data.warning||""} ${data.path} · 当前与上次轮转各查最近 4 MiB / 1 万行，最多显示和导出最新 500 条。导出不含原始命令和输出。`;
+      for (const r of data.items) {
+        const row=el("Rows").insertRow();
+        row.insertCell().textContent=new Date(r.ts).toLocaleString();
+        row.insertCell().textContent=r.action;
+        const state=row.insertCell();
+        state.textContent=[labels[r.result],r.step?`#${r.step}`:"",r.code].filter(Boolean).join(" ");
+        if(["failed","interrupted","rejected"].includes(r.result)||r.code==="FAILED")state.style.color="#b91c1c";
+        row.insertCell().textContent=[r.status, r.rc!=null?`rc=${r.rc}`:"",r.ms!=null?`${r.ms} ms`:""].filter(Boolean).join(" · ");
+        const link=row.insertCell();
+        if(r.op_id){
+          const button=document.createElement("button");
+          button.className="mini-btn"; button.textContent=r.op_id; button.title="在下方命令日志中查询同编号记录";
+          button.onclick=()=>{
+            document.getElementById("cmdLogFilterInput").value=r.op_id;
+            document.getElementById("cmdLogOnlyErrChk").checked=false;
+            loadCmdLogEntries();
+            document.getElementById("cmdLogListBox").scrollIntoView({block:"nearest"});
+          };
+          link.append(button);
+        }
+        row.insertCell().textContent=r.job_id||"";
+      }
+      if(!data.items.length) el("Info").textContent+=" 未找到记录。";
+    } catch(e) { if(current===seq)el("Info").textContent=e.message; }
+  }
+  box.ontoggle=()=>{if(box.open)load()};
+  el("Load").onclick=load;
+  el("Query").onkeydown=e=>{if(e.key==="Enter")load()};
+  el("Export").onclick=()=>{location.href="/api/oplog/export?"+filters()};
+  return {open(id=""){
+    activateBuilderTab("cmdlog");
+    for(const field of ["From","To","Module","Result"]) el(field).value="";
+    el("Query").value=id;
+    if(box.open) load(); else box.open=true;
+    box.scrollIntoView({block:"start"});
+  }};
+})();

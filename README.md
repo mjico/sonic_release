@@ -13,17 +13,20 @@
 ```bash
 git clone https://github.com/mjico/sonic_release.git
 cd sonic_release
-sudo bash install.sh
-sudo bash start-workbench.sh
+sudo bash install.sh --install-base
+sudo python3 -B scripts/wsl-syslog-web.py --host 127.0.0.1
 ```
 
-访问 [工作台](http://127.0.0.1:8765/) 或 [图文操作说明](http://127.0.0.1:8765/docs/)。首次可从「实验模板」选择 VXLAN，搭建后在 Ping 页测试主机互通，再选择接口抓包。清空或恢复模板前先保存所需配置。
+访问 [工作台](http://127.0.0.1:8765/) 或 [图文操作说明](http://127.0.0.1:8765/docs/)。保持前台终端打开。先选「实验模板」，点顶部「第三方组件管理」查看缺项；首次打开只检查本机，不下载。按提示手动处理系统依赖，确认需要的下载和构建步骤，点「复检」后返回原操作。无需装齐「全部组件」里的开发工具。清空或恢复模板前先保存所需配置。
 
-- 仅检查依赖：`sudo bash install.sh --check`。如缺少 `CONFIG_NET_TEAM`，WSL2 用户可在专用实验环境运行 `sudo bash scripts/build-wsl-kernel.sh`，按提示配置 `.wslconfig`。保存所有 WSL 工作后再从 PowerShell 执行 `wsl --shutdown` 并重新进入。该操作会停止所有 WSL 实例。
+- 可选的传统安装为 `sudo bash install.sh`，会安装系统依赖并启动服务。`sudo bash install.sh --check` 可能加载模块、临时创建探测接口。如缺少 `CONFIG_NET_TEAM`，WSL2 用户可在专用实验环境运行 `sudo bash scripts/build-wsl-kernel.sh`，按提示配置 `.wslconfig`。保存所有 WSL 工作后再从 PowerShell 执行 `wsl --shutdown` 并重新进入。该操作会停止所有 WSL 实例。
+- 如需改为后台运行，先停止前台实例，再执行 `sudo bash start-workbench.sh`。启动脚本会尝试加载模块并启动 rsyslog。
 - 查看状态：`sudo bash start-workbench.sh --status`。停止：`sudo bash stop-workbench.sh`。启停脚本会管理系统服务和端口，请先确认端口未被其他程序使用。
 - 若克隆到 Windows 盘，安装后也可双击 `start-workbench.bat` / `stop-workbench.bat`（默认发行版 `Ubuntu-24.04`、端口 `8765`）。自定义环境可复制 `lab.env.example` 为 `lab.env`，修改后用 Linux 命令启停。
 
 ## 已安装版本如何更新
+
+**网页由服务启动时加载，单独刷新浏览器不会切换到新版。** 前台启动的实例需退出后重新执行原启动命令；后台启动按下方步骤重启。
 
 原仓库已更名为 `mjico/sonic_release`，已有克隆无需重装或更改目录名。在原目录用 `git remote -v` 确认 `origin` 指向本项目；使用 HTTPS 的用户可执行 `git remote set-url origin https://github.com/mjico/sonic_release.git`。使用 SSH 的用户改用 `git@github.com:mjico/sonic_release.git`，指向个人 Fork 的 `origin` 不要修改。
 
@@ -37,6 +40,10 @@ sudo bash start-workbench.sh
 | 二 · L2 二层交换与双活 | 3–6 | 组装 LACP 聚合口 / 网桥、配置 VLAN 并观察 MAC 学习；验证双 VS 四链路 LLDP（第 5 页签）与双 Leaf M-LAG 双活 / 故障演练（第 6 页签）。 |
 | 三 · L3 三层路由与隧道 | 7–9 | 配置地址、静态路由与 ECMP，使用 FRR 配置 OSPF/BGP，设置静态 ARP、VXLAN、VRF 与策略路由。 |
 | 四 · 诊断、研发与测试 | 10–14 | 10 Ping；11 控制台与命令日志（`CMD_LOG_MAX_MB` 轮转、`CMD_LOG_ENTRY_KB` 截断）；12 编译与版本管理；13 ISSU 预检与受限演练；14 自动化测试中心、模板自定义用例和 HTML / JSON 报告。 |
+
+### 工作台操作日志
+
+通过本机同源访问第 11 页签「工作台操作日志」，按时间、模块、结果、任务号或操作编号检索。点编号查看关联命令；「已受理」只表示请求已进入后台，需再查最终结果。独立日志默认写入 `logs/workbench-ops.jsonl`，由 `OP_LOG_PATH` 和 `OP_LOG_MAX_MB` 配置，默认每份 20 MiB，保留上次轮转的 `.1`。导出脱敏 JSONL 不包含原始命令、输出或请求正文。原始命令日志、系统日志与抓包需另行保护。
 
 ### 物理 SONiC、ISSU 与自动化测试
 
@@ -52,18 +59,20 @@ sudo bash start-workbench.sh
 
 ## SONiC VS 与组件构建
 
-容器实验需要可运行特权容器的 Docker Engine、相应内核模块和可信的 `docker-sonic-vs:latest`。可自行导入镜像，或检查 `lab.env.example` 中的下载地址后执行：
+容器实验需要可运行特权容器的 Docker Engine、相应内核模块和可信的 `docker-sonic-vs:latest`。在顶部「第三方组件管理」选择实验 B，确认下载、核验后再确认导入。管理员可在 `lab.env` 配置 HTTPS `SONIC_VS_URL` 和独立取得的 `SONIC_VS_SHA256`，重启后生效。没有可信摘要时下载文件以 `.gz.pending` 结尾，必须独立核对完整 SHA-256，无法核对请勿导入。自定义镜像须手动准备。
+
+离线可将可信的 `docker-sonic-vs.gz` 放入 `SONIC_VS_CACHE_DIR`（默认 `/var/tmp/sonic`，须由运行用户持有，组及其他用户不可写）再复检。可选命令行步骤：
 
 ```bash
-sudo bash scripts/download-sonic-vs.sh
-sudo docker load -i /var/tmp/sonic/docker-sonic-vs.gz
+sudo bash scripts/download-sonic-vs.sh  # 仅下载；回网页复检并确认导入
+# 导入后验证：
 sudo docker image inspect docker-sonic-vs:latest
 ```
 
 上游构建地址和 `latest` 会变化。下载后请核对来源、版本与校验信息。网页实验 B 不需要额外脚本；旧版 CLI 回归 `lab-regression.py b` 另需核验并安装上游 [create_vnet.sh](https://github.com/sonic-net/sonic-buildimage/blob/master/platform/vs/create_vnet.sh) 到 `/root/create_vnet.sh`。
 
 ```bash
-# 实验 C：先准备 iccpd，再从网页搭建
+# 传统 CLI 示例（脚本可能联网及安装系统依赖）；网页可在组件管理中单独确认准备
 sudo bash scripts/build-app.sh iccpd
 
 # 容器组件：需要联网、Docker 及足够的 Linux 磁盘和内存
@@ -77,7 +86,7 @@ sudo python3 scripts/sonic_app_build.py image derive --tag wb-local --apps auto
 
 `--print-cmd` 仅预览，`--fast` 复用编译缓存，`--verbose` 显示编译器命令。首次构建后可用 `sudo bash scripts/build-app.sh mclagsyncd --shell` 进入构建目录执行 `make -j1 V=1`。头文件或链接符号不匹配时，请核对 VS 镜像与 SDK 的版本，不能假定任意 `latest` 都兼容。
 
-构建脚本按需下载上游源码至 `src/`、`ref-src/`。可用 `sudo bash scripts/fetch-sources.sh sdk` 单独准备 SWSS 等源码。宿主机版 `teamd` 使用 `sudo bash scripts/build-teamd.sh`，该脚本会停止现有 teamd 进程，勿在运行实验时执行。
+网页编译不会自行联网补齐源码或 SDK。点「编译依赖」，按需确认获取固定提交的上游仓库至 `src/`、`ref-src/`。已有非空源码目录不会被自动替换；请人工检查本地改动和补丁。SDK 步骤可从 Debian 源包及 SONiC 补丁生成容器版 libteam，并在临时容器中构建编译环境。CLI 也可用 `sudo bash scripts/fetch-sources.sh sdk` 准备 SWSS 等源码。宿主机版 `teamd` 使用 `sudo bash scripts/build-teamd.sh`，该脚本会停止现有 teamd 进程，勿在运行实验时执行。
 
 仅在专用实验 C 中选择目标 Leaf，确认有可恢复的快照后再部署。热更可能重启协议进程并中断流量。完成后检查会话、聚合成员及转发，必要时回退：
 
